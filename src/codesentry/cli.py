@@ -1,0 +1,895 @@
+"""Command-line interface.
+
+Five ways in, one engine:
+
+    codesentry scan .                         # a local directory
+    codesentry scan --url github.com/o/r      # a remote public repository
+    codesentry review-pr owner/repo 42        # a pull-request diff
+    codesentry serve                          # the dashboard
+    codesentry mcp                            # as a tool for an AI agent
+
+Exit codes are chosen so this works as a CI gate:
+    0  clean, or nothing at/above --fail-on
+    1  findings at or above --fail-on
+    2  the scan could not run
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sys
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from rich.console import Console
+
+from codesentry import __version__
+from codesentry.config import get_settings
+from codesentry.ingest.repo import (
+    RepoIngestError,
+    clone_repository,
+    collect_commits,
+    collect_files,
+    local_repository,
+)
+from codesentry.models import ScanMode, ScanStats, Severity
+from codesentry.review.engine import ScanEngine, default_analyzers
+from codesentry.review.renderer import (
+    render_console,
+    render_json,
+    render_markdown,
+    render_sarif,
+)
+from codesentry.security.url_guard import UrlRejected, validate_repo_url
+
+app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=True,
+    help="Security-first code review agent. Scans a whole repository, not just a diff.",
+)
+console = Console()
+err_console = Console(stderr=True)
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        console.print(f"codesentry {__version__}")
+        raise typer.Exit
+
+
+@app.callback()
+def main(
+    version: Annotated[
+        bool, typer.Option("--version", callback=_version_callback, is_eager=True)
+    ] = False,
+) -> None:
+    pass
+
+
+@app.command()
+def scan(
+    path: Annotated[
+        Path | None,
+        typer.Argument(help="Local directory to scan. Omit when using --url."),
+    ] = None,
+    url: Annotated[str | None, typer.Option("--url", "-u", help="Public repository URL.")] = None,
+    ref: Annotated[str | None, typer.Option("--ref", help="Branch or tag to scan.")] = None,
+    output: Annotated[
+        str, typer.Option("--format", "-f", help="console | json | markdown | sarif")
+    ] = "console",
+    out_file: Annotated[Path | None, typer.Option("--out", "-o", help="Write output to a file.")] = None,
+    min_severity: Annotated[
+        str, typer.Option("--min-severity", help="Ignore findings below this level.")
+    ] = "low",
+    fail_on: Annotated[
+        str | None, typer.Option("--fail-on", help="Exit 1 if a finding at/above this level exists.")
+    ] = None,
+    no_static: Annotated[bool, typer.Option("--no-static", help="Skip bandit/ruff/semgrep.")] = False,
+    no_history: Annotated[bool, typer.Option("--no-history", help="Skip git history scanning.")] = False,
+    no_llm: Annotated[bool, typer.Option("--no-llm", help="Skip the LLM pass.")] = False,
+    verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False,
+) -> None:
+    """Scan a repository and report findings."""
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.WARNING,
+        format="%(levelname)s %(name)s: %(message)s",
+    )
+
+    if not path and not url:
+        err_console.print("[red]Provide a directory or --url.[/red]")
+        raise typer.Exit(2)
+    if path and url:
+        err_console.print("[red]Provide either a directory or --url, not both.[/red]")
+        raise typer.Exit(2)
+
+    try:
+        severity_floor = Severity(min_severity.lower())
+    except ValueError:
+        err_console.print(f"[red]Unknown severity {min_severity!r}.[/red]")
+        raise typer.Exit(2) from None
+
+    settings = get_settings()
+    llm_config = settings.llm_config()
+    if no_llm:
+        from codesentry.llm.client import LlmConfig
+
+        llm_config = LlmConfig(provider="none")
+
+    # --- acquire ---
+    try:
+        if url:
+            validated = validate_repo_url(url)
+            with console.status(f"Cloning {validated.slug}…"):
+                repo = clone_repository(validated, ref=ref)
+        else:
+            repo = local_repository(path)  # type: ignore[arg-type]
+    except UrlRejected as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(2) from None
+    except RepoIngestError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(2) from None
+
+    try:
+        with console.status("Reading files…"):
+            files = collect_files(repo)
+            commits = collect_commits(repo) if not no_history else []
+
+        stats = ScanStats(
+            files_discovered=len(files),
+            files_skipped_binary=repo.skipped_binary,
+            files_skipped_large=repo.skipped_large,
+            files_skipped_ignored=repo.skipped_ignored,
+            bytes_scanned=repo.bytes_scanned,
+        )
+
+        engine = ScanEngine(
+            analyzers=default_analyzers(
+                include_static=not no_static, include_history=not no_history
+            ),
+            llm_config=llm_config,
+            min_severity=severity_floor,
+            time_budget_seconds=settings.scan_timeout_seconds,
+            llm_max_files=settings.llm_max_files,
+        )
+
+        with console.status("Analysing…"):
+            result = engine.scan(
+                files,
+                commits=commits,
+                root=repo.root,
+                mode=ScanMode.FULL_REPO,
+                target=repo.target,
+                stats=stats,
+            )
+    finally:
+        repo.cleanup()
+
+    # --- render ---
+    rendered: str | None = None
+    fmt = output.lower()
+    if fmt == "console":
+        render_console(result, console)
+    elif fmt == "json":
+        rendered = render_json(result)
+    elif fmt == "markdown":
+        rendered = render_markdown(result)
+    elif fmt == "sarif":
+        rendered = render_sarif(result, tool_version=__version__)
+    else:
+        err_console.print(f"[red]Unknown format {output!r}.[/red]")
+        raise typer.Exit(2)
+
+    if rendered is not None:
+        if out_file:
+            out_file.write_text(rendered, encoding="utf-8")
+            console.print(f"[green]Wrote {out_file}[/green]")
+        else:
+            # print() not console.print(), so JSON/SARIF stays machine-parseable.
+            print(rendered)  # noqa: T201
+
+    # --- gate ---
+    if fail_on:
+        try:
+            threshold = Severity(fail_on.lower())
+        except ValueError:
+            err_console.print(f"[red]Unknown severity {fail_on!r}.[/red]")
+            raise typer.Exit(2) from None
+        if result.at_or_above(threshold):
+            n = len(result.at_or_above(threshold))
+            err_console.print(f"[red]{n} finding(s) at or above {threshold.value}.[/red]")
+            raise typer.Exit(1)
+
+    raise typer.Exit(0)
+
+
+@app.command()
+def ask(
+    request: Annotated[list[str], typer.Argument(help="What you want, in plain English.")],
+    yes: Annotated[
+        bool, typer.Option("--yes", "-y", help="Skip the confirmation prompt.")
+    ] = False,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Show the interpreted plan and stop.")
+    ] = False,
+    output: Annotated[
+        str | None, typer.Option("--format", "-f", help="Override the detected output format.")
+    ] = None,
+    verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False,
+) -> None:
+    """Run a review described in plain English.
+
+    Examples:
+
+        codesentry ask "check auth.py and settings.py for hardcoded secrets"
+        codesentry ask "scan all python files, critical only"
+        codesentry ask "review what I'm about to commit"
+        codesentry ask "quick scan, skip the LLM"
+        codesentry ask "explain rule inject.os-system"
+
+    The request is parsed deterministically and the resulting plan is shown before
+    anything runs, so an ambiguous sentence never silently scans the wrong thing.
+    """
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.WARNING,
+        format="%(levelname)s %(name)s: %(message)s",
+    )
+
+    from codesentry.nl.executor import ExecutionError, execute
+    from codesentry.nl.parser import Action, parse
+
+    text = " ".join(request).strip()
+    root = Path.cwd()
+    intent = parse(text, root)
+
+    console.print(f"[bold]Request:[/bold] {text}")
+    console.print("[bold]Plan:[/bold]")
+    console.print(intent.describe())
+    for note in intent.notes:
+        console.print(f"  [dim]note: {note}[/dim]")
+
+    if dry_run:
+        raise typer.Exit(0)
+
+    if intent.action is Action.SERVE:
+        console.print("[yellow]Start the dashboard with:[/yellow] codesentry serve")
+        raise typer.Exit(0)
+
+    if intent.is_ambiguous and not yes:
+        err_console.print(
+            f"[yellow]That request is ambiguous (confidence "
+            f"{intent.confidence:.0%}).[/yellow]"
+        )
+        if not typer.confirm("Run it anyway?", default=False):
+            raise typer.Exit(2)
+    elif not yes and not intent.scope_is_whole_repo and len(intent.paths) > 50:
+        if not typer.confirm(f"That matches {len(intent.paths)} files. Continue?", default=True):
+            raise typer.Exit(2)
+
+    try:
+        with console.status("Working…"):
+            execution = execute(intent, root)
+    except ExecutionError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(2) from None
+
+    # Rule lookups and rule listings return a payload rather than findings.
+    if execution.payload is not None:
+        print(json.dumps(execution.payload, indent=2))  # noqa: T201
+        raise typer.Exit(0)
+
+    result = execution.result
+    if result is None:  # pragma: no cover - defensive
+        err_console.print("[red]Nothing was produced.[/red]")
+        raise typer.Exit(2)
+
+    console.print(f"[dim]Scope: {execution.scope_description}[/dim]")
+
+    fmt = (output or intent.output_format or "console").lower()
+    if fmt == "console":
+        render_console(result, console)
+    elif fmt == "json":
+        print(render_json(result))  # noqa: T201
+    elif fmt == "markdown":
+        print(render_markdown(result))  # noqa: T201
+    elif fmt == "sarif":
+        print(render_sarif(result, tool_version=__version__))  # noqa: T201
+    else:
+        err_console.print(f"[red]Unknown format {fmt!r}.[/red]")
+        raise typer.Exit(2)
+
+    if intent.fail_on and result.at_or_above(intent.fail_on):
+        n = len(result.at_or_above(intent.fail_on))
+        err_console.print(f"[red]{n} finding(s) at or above {intent.fail_on.value}.[/red]")
+        raise typer.Exit(1)
+
+    raise typer.Exit(0)
+
+
+@app.command()
+def check(
+    scope: Annotated[
+        str, typer.Option("--scope", help="staged | unstaged | working | branch")
+    ] = "staged",
+    base: Annotated[
+        str | None, typer.Option("--base", help="Base branch for --scope branch.")
+    ] = None,
+    min_severity: Annotated[str, typer.Option("--min-severity")] = "low",
+    fail_on: Annotated[str | None, typer.Option("--fail-on")] = "high",
+    no_static: Annotated[bool, typer.Option("--no-static")] = False,
+    no_llm: Annotated[bool, typer.Option("--no-llm")] = False,
+    quiet: Annotated[bool, typer.Option("--quiet", "-q", help="Only print findings.")] = False,
+) -> None:
+    """Review local changes before you commit them.
+
+    Designed as a pre-commit hook. Catching a credential here means it never
+    enters git history, which is the difference between deleting a line and
+    rotating a production key.
+
+        codesentry check --scope staged --fail-on high
+    """
+    from codesentry.vcs.diff import restrict_to_diff
+    from codesentry.vcs.local_diff import LocalDiffError, collect_local_diff
+
+    root = Path.cwd()
+    try:
+        severity_floor = Severity(min_severity.lower())
+    except ValueError:
+        err_console.print(f"[red]Unknown severity {min_severity!r}.[/red]")
+        raise typer.Exit(2) from None
+
+    try:
+        diff = collect_local_diff(root, scope=scope, base=base)
+    except LocalDiffError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(2) from None
+
+    if not diff.changed:
+        if not quiet:
+            console.print(f"[green]No changes in scope ({scope}).[/green]")
+        raise typer.Exit(0)
+
+    settings = get_settings()
+    llm_config = settings.llm_config()
+    if no_llm:
+        from codesentry.llm.client import LlmConfig
+
+        llm_config = LlmConfig(provider="none")
+
+    repo = local_repository(root)
+    files = restrict_to_diff(collect_files(repo), diff.changed)
+    commits = collect_commits(repo)
+
+    engine = ScanEngine(
+        analyzers=default_analyzers(include_static=not no_static, include_history=True),
+        llm_config=llm_config,
+        min_severity=severity_floor,
+        time_budget_seconds=settings.scan_timeout_seconds,
+        llm_max_files=settings.llm_max_files,
+    )
+    result = engine.scan(
+        files,
+        commits=commits,
+        root=root,
+        mode=ScanMode.DIFF,
+        target=repo.target,
+        stats=ScanStats(files_discovered=len(files), bytes_scanned=repo.bytes_scanned),
+    )
+
+    if not quiet:
+        console.print(f"[dim]{diff.summary()}[/dim]")
+
+    if result.findings or not quiet:
+        render_console(result, console)
+
+    if fail_on:
+        try:
+            threshold = Severity(fail_on.lower())
+        except ValueError:
+            err_console.print(f"[red]Unknown severity {fail_on!r}.[/red]")
+            raise typer.Exit(2) from None
+        gated = result.at_or_above(threshold)
+        if gated:
+            err_console.print(
+                f"[red]Commit blocked: {len(gated)} finding(s) at or above "
+                f"{threshold.value}.[/red]"
+            )
+            err_console.print(
+                "[dim]Override with: git commit --no-verify (not recommended for secrets)[/dim]"
+            )
+            raise typer.Exit(1)
+
+    raise typer.Exit(0)
+
+
+@app.command(name="review-pr")
+def review_pr(
+    repo: Annotated[str, typer.Argument(help="Repository as owner/repo.")],
+    number: Annotated[int, typer.Argument(help="Pull-request number.")],
+    output: Annotated[
+        str, typer.Option("--format", "-f", help="console | json | markdown | sarif")
+    ] = "console",
+    out_file: Annotated[Path | None, typer.Option("--out", "-o", help="Write output to a file.")] = None,
+    comment: Annotated[
+        bool, typer.Option("--comment", help="Post the report as a PR comment. Needs GITHUB_TOKEN.")
+    ] = False,
+    min_severity: Annotated[str, typer.Option("--min-severity")] = "low",
+    fail_on: Annotated[str | None, typer.Option("--fail-on")] = None,
+    no_static: Annotated[bool, typer.Option("--no-static")] = False,
+    no_llm: Annotated[bool, typer.Option("--no-llm")] = False,
+    verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False,
+) -> None:
+    """Review only the lines changed in a pull request.
+
+    Clones the head branch, then restricts reporting to lines the diff added, so
+    the report contains nothing the author did not touch. Git-history findings are
+    still reported in full, because a secret in history is the author's problem
+    regardless of which lines this PR changed.
+    """
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.WARNING,
+        format="%(levelname)s %(name)s: %(message)s",
+    )
+
+    from codesentry.vcs.diff import parse_unified_diff, restrict_to_diff
+    from codesentry.vcs.github import GitHubClient, GitHubError, PullRequestRef
+
+    try:
+        severity_floor = Severity(min_severity.lower())
+    except ValueError:
+        err_console.print(f"[red]Unknown severity {min_severity!r}.[/red]")
+        raise typer.Exit(2) from None
+
+    settings = get_settings()
+    llm_config = settings.llm_config()
+    if no_llm:
+        from codesentry.llm.client import LlmConfig
+
+        llm_config = LlmConfig(provider="none")
+
+    try:
+        ref = PullRequestRef.parse(repo, number)
+        client = GitHubClient()
+        with console.status(f"Fetching {ref.slug}#{ref.number}…"):
+            pr = client.pull_request(ref)
+            diff_text = client.pull_request_diff(ref)
+    except GitHubError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(2) from None
+
+    changed = parse_unified_diff(diff_text)
+    if not changed:
+        console.print("[yellow]That pull request changes nothing scannable.[/yellow]")
+        raise typer.Exit(0)
+
+    head = pr.get("head") or {}
+    head_ref = head.get("ref") if isinstance(head, dict) else None
+
+    try:
+        validated = validate_repo_url(f"https://github.com/{ref.slug}")
+        with console.status("Cloning head branch…"):
+            repo_in = clone_repository(validated, ref=head_ref if isinstance(head_ref, str) else None)
+    except (UrlRejected, RepoIngestError) as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(2) from None
+
+    try:
+        with console.status("Reading files…"):
+            files = restrict_to_diff(collect_files(repo_in), changed)
+            commits = collect_commits(repo_in)
+
+        engine = ScanEngine(
+            analyzers=default_analyzers(include_static=not no_static, include_history=True),
+            llm_config=llm_config,
+            min_severity=severity_floor,
+            time_budget_seconds=settings.scan_timeout_seconds,
+            llm_max_files=settings.llm_max_files,
+        )
+        with console.status("Analysing diff…"):
+            result = engine.scan(
+                files,
+                commits=commits,
+                root=repo_in.root,
+                mode=ScanMode.DIFF,
+                target=repo_in.target,
+                stats=ScanStats(
+                    files_discovered=len(files),
+                    files_skipped_binary=repo_in.skipped_binary,
+                    bytes_scanned=repo_in.bytes_scanned,
+                ),
+            )
+    finally:
+        repo_in.cleanup()
+
+    changed_reportable = sum(1 for c in changed if c.is_reportable)
+    console.print(
+        f"[dim]{changed_reportable} changed file(s), "
+        f"{sum(len(c.added_lines) for c in changed)} added line(s) in scope[/dim]"
+    )
+
+    rendered: str | None = None
+    fmt = output.lower()
+    if fmt == "console":
+        render_console(result, console)
+    elif fmt == "json":
+        rendered = render_json(result)
+    elif fmt == "markdown":
+        rendered = render_markdown(result)
+    elif fmt == "sarif":
+        rendered = render_sarif(result, tool_version=__version__)
+    else:
+        err_console.print(f"[red]Unknown format {output!r}.[/red]")
+        raise typer.Exit(2)
+
+    if rendered is not None:
+        if out_file:
+            out_file.write_text(rendered, encoding="utf-8")
+            console.print(f"[green]Wrote {out_file}[/green]")
+        else:
+            print(rendered)  # noqa: T201
+
+    if comment:
+        try:
+            url = client.upsert_comment(ref, render_markdown(result))
+            console.print(f"[green]Comment posted: {url}[/green]")
+        except GitHubError as exc:
+            err_console.print(f"[red]Could not post comment: {exc}[/red]")
+
+    if fail_on:
+        try:
+            threshold = Severity(fail_on.lower())
+        except ValueError:
+            err_console.print(f"[red]Unknown severity {fail_on!r}.[/red]")
+            raise typer.Exit(2) from None
+        if result.at_or_above(threshold):
+            n = len(result.at_or_above(threshold))
+            err_console.print(f"[red]{n} finding(s) at or above {threshold.value}.[/red]")
+            raise typer.Exit(1)
+
+    raise typer.Exit(0)
+
+
+@app.command()
+def serve(
+    host: Annotated[str, typer.Option("--host")] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port", "-p")] = 8000,
+    reload: Annotated[bool, typer.Option("--reload")] = False,
+) -> None:
+    """Run the web dashboard."""
+    try:
+        import uvicorn
+    except ImportError:
+        err_console.print("[red]Install web extras: pip install 'codesentry[web]'[/red]")
+        raise typer.Exit(2) from None
+
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        err_console.print(
+            f"[yellow]Warning: binding to {host} exposes the dashboard on the network, "
+            "and it has no authentication. Anyone who can reach it can make this host "
+            "clone arbitrary repositories. Put it behind an authenticating proxy.[/yellow]"
+        )
+
+    console.print(f"[green]Dashboard on http://{host}:{port}[/green]")
+    uvicorn.run("codesentry.web.app:app", host=host, port=port, reload=reload, log_level="info")
+
+
+@app.command()
+def mcp() -> None:
+    """Run as an MCP server so an AI coding agent can call it as a tool."""
+    try:
+        from codesentry.mcp_server import run
+    except ImportError:
+        err_console.print("[red]Install MCP extras: pip install 'codesentry[mcp]'[/red]")
+        raise typer.Exit(2) from None
+    run()
+
+
+_PRE_COMMIT_HOOK = """#!/bin/sh
+# CodeSentry pre-commit hook. Reviews staged changes before they are recorded.
+#
+# Catching a credential here means it never enters git history, which is the
+# difference between deleting a line and rotating a production key.
+#
+# Bypass (use sparingly, never for secrets):  git commit --no-verify
+exec codesentry check --scope staged --fail-on {fail_on} --quiet
+"""
+
+_PRE_PUSH_HOOK = """#!/bin/sh
+# CodeSentry pre-push hook. Reviews everything the branch adds before it leaves
+# your machine.
+#
+# This is the last point at which a secret is still private. After a push to a
+# public remote, assume the credential is compromised and rotate it — deleting
+# the commit does not help, because forks and clones keep the object.
+#
+# Bypass:  git push --no-verify
+exec codesentry check --scope branch --fail-on {fail_on} --quiet
+"""
+
+
+@app.command(name="install-hooks")
+def install_hooks(
+    fail_on: Annotated[
+        str, typer.Option("--fail-on", help="Severity that blocks the commit/push.")
+    ] = "high",
+    pre_commit: Annotated[bool, typer.Option("--pre-commit/--no-pre-commit")] = True,
+    pre_push: Annotated[bool, typer.Option("--pre-push/--no-pre-push")] = True,
+    force: Annotated[bool, typer.Option("--force", help="Overwrite existing hooks.")] = False,
+) -> None:
+    """Install git hooks so every commit and push is reviewed automatically.
+
+    Two hooks, because they catch different things:
+
+      pre-commit — the staged diff. Fastest feedback, stops the secret entering
+                   history at all.
+      pre-push   — everything the branch adds, plus full git-history scanning.
+                   Catches a secret committed earlier in the branch that
+                   pre-commit was bypassed for.
+    """
+    root = Path.cwd()
+    try:
+        severity_floor = Severity(fail_on.lower())
+    except ValueError:
+        err_console.print(f"[red]Unknown severity {fail_on!r}.[/red]")
+        raise typer.Exit(2) from None
+
+    git_dir = root / ".git"
+    if not git_dir.exists():
+        err_console.print(f"[red]{root} is not a git repository.[/red]")
+        raise typer.Exit(2)
+
+    # Respect core.hooksPath: writing to .git/hooks would silently do nothing
+    # for anyone using husky, lefthook or a shared hooks directory.
+    hooks_dir = git_dir / "hooks"
+    try:
+        from codesentry.security.sandbox import run_tool
+
+        result = run_tool(["git", "config", "--get", "core.hooksPath"], cwd=root, timeout=10)
+        configured = (result.stdout or "").strip()
+        if result.returncode == 0 and configured:
+            hooks_dir = (root / configured).resolve()
+            console.print(f"[dim]core.hooksPath is set; using {hooks_dir}[/dim]")
+    except Exception:  # noqa: BLE001 - fall back to the default location
+        pass
+
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+
+    wanted: list[tuple[str, str]] = []
+    if pre_commit:
+        wanted.append(("pre-commit", _PRE_COMMIT_HOOK.format(fail_on=severity_floor.value)))
+    if pre_push:
+        wanted.append(("pre-push", _PRE_PUSH_HOOK.format(fail_on=severity_floor.value)))
+
+    if not wanted:
+        err_console.print("[yellow]Nothing to install.[/yellow]")
+        raise typer.Exit(0)
+
+    installed: list[str] = []
+    for name, body in wanted:
+        target = hooks_dir / name
+        if target.exists() and not force:
+            existing = target.read_text(encoding="utf-8", errors="replace")
+            if "codesentry" in existing:
+                console.print(f"[dim]{name}: already installed[/dim]")
+                continue
+            err_console.print(
+                f"[yellow]{name} already exists and is not ours. "
+                f"Re-run with --force to replace it, or add this line yourself:[/yellow]\n"
+                f"  codesentry check --scope "
+                f"{'staged' if name == 'pre-commit' else 'branch'} "
+                f"--fail-on {severity_floor.value} --quiet"
+            )
+            continue
+
+        target.write_text(body, encoding="utf-8")
+        target.chmod(0o755)
+        installed.append(name)
+
+    if installed:
+        console.print(f"[green]Installed: {', '.join(installed)}[/green]")
+    console.print(
+        f"\nEvery commit and push is now reviewed, blocking at "
+        f"[cyan]{severity_floor.value}[/cyan] or above."
+    )
+    console.print("[dim]Remove with: codesentry uninstall-hooks[/dim]")
+    raise typer.Exit(0)
+
+
+@app.command(name="uninstall-hooks")
+def uninstall_hooks() -> None:
+    """Remove the CodeSentry git hooks."""
+    root = Path.cwd()
+    hooks_dir = root / ".git" / "hooks"
+    removed: list[str] = []
+    for name in ("pre-commit", "pre-push"):
+        target = hooks_dir / name
+        if not target.exists():
+            continue
+        # Only remove hooks we wrote. Deleting someone else's is not ours to do.
+        if "codesentry" in target.read_text(encoding="utf-8", errors="replace"):
+            target.unlink()
+            removed.append(name)
+    if removed:
+        console.print(f"[green]Removed: {', '.join(removed)}[/green]")
+    else:
+        console.print("[dim]No CodeSentry hooks were installed.[/dim]")
+    raise typer.Exit(0)
+
+
+@app.command(name="llm-check")
+def llm_check(
+    prompt_test: Annotated[
+        bool, typer.Option("--live/--no-live", help="Actually call each provider.")
+    ] = True,
+) -> None:
+    """Show which LLM providers are configured, and call each one to prove it works.
+
+    Worth running once after setting keys. A retired model id or a bad key otherwise
+    shows up only as a quietly skipped LLM pass, which looks identical to "the LLM
+    found nothing".
+    """
+    from rich.table import Table
+
+    from codesentry.llm.client import DEFAULT_MODELS, LlmConfig, _transport_for
+
+    settings = get_settings()
+    chain = settings.llm_chain()
+
+    if not chain:
+        err_console.print("[yellow]No LLM provider is configured.[/yellow]")
+        console.print(
+            "\nThe scanner works fully without one — the deterministic analysers\n"
+            "(secrets, PII, patterns, git history) do not need an LLM.\n"
+        )
+        console.print("To enable the optional LLM pass, set two free-tier keys:\n")
+        console.print("  [cyan]GEMINI_API_KEY[/cyan]  from https://aistudio.google.com/apikey")
+        console.print("  [cyan]GROQ_API_KEY[/cyan]    from https://console.groq.com/keys")
+        console.print("\nPut them in a [cyan].env[/cyan] file. See .env.example.")
+        raise typer.Exit(0)
+
+    table = Table(title="LLM provider chain", show_lines=False)
+    table.add_column("order", style="dim", no_wrap=True)
+    table.add_column("provider", style="cyan")
+    table.add_column("model")
+    table.add_column("key")
+    table.add_column("status")
+
+    ok_count = 0
+    for index, config in enumerate(chain, start=1):
+        key_hint = "—"
+        if config.api_key:
+            key_hint = f"…{config.api_key[-4:]}" if len(config.api_key) > 4 else "set"
+
+        status = "[dim]not tested[/dim]"
+        if prompt_test:
+            try:
+                transport = _transport_for(config.provider)
+                probe = LlmConfig(
+                    provider=config.provider,
+                    api_key=config.api_key,
+                    model=config.model,
+                    # Generous enough that a reasoning model has room for the
+                    # answer after thinking. A tiny budget makes a healthy
+                    # provider look broken.
+                    max_output_tokens=512,
+                )
+                reply = transport.complete(
+                    'You are a JSON API. Reply with exactly {"ok":true} and nothing else.',
+                    "Reply now.",
+                    probe,
+                )
+                if reply and reply.strip():
+                    status = "[green]working[/green]"
+                    ok_count += 1
+                else:
+                    status = "[yellow]empty reply[/yellow]"
+            except Exception as exc:  # noqa: BLE001 - report, never crash
+                detail = redact_text(str(exc))
+                status = f"[red]{type(exc).__name__}[/red] {detail}"
+
+        table.add_row(str(index), config.provider, config.resolved_model(), key_hint, status)
+
+    console.print(table)
+
+    if prompt_test:
+        if ok_count:
+            console.print(
+                f"[green]{ok_count} of {len(chain)} provider(s) working.[/green] "
+                "The chain tries them in order and uses the first that answers."
+            )
+        else:
+            err_console.print(
+                "[red]No provider answered.[/red] Common causes: a wrong key, or a "
+                "model id the provider has retired."
+            )
+            console.print(
+                "\nOverride a model without changing code, e.g.:\n"
+                "  [cyan]GROQ_MODEL=openai/gpt-oss-120b[/cyan]\n"
+                "  [cyan]GEMINI_MODEL=gemini-2.5-flash[/cyan]\n"
+            )
+            console.print(f"Built-in defaults: {DEFAULT_MODELS}")
+            raise typer.Exit(1)
+
+    raise typer.Exit(0)
+
+
+def redact_text(message: str) -> str:
+    """Trim and redact a provider error before printing it."""
+    from codesentry.security.redaction import redact
+
+    return redact(message).replace("\n", " ")[:160]
+
+
+@app.command()
+def rules() -> None:
+    """List every detection rule."""
+    from rich.table import Table
+
+    from codesentry.analyzers.insecure_patterns import RULES
+
+    table = Table(title="Insecure-pattern rules", show_lines=False)
+    table.add_column("rule id", style="cyan", no_wrap=True)
+    table.add_column("severity")
+    table.add_column("conf")
+    table.add_column("languages", style="dim")
+    for rule in sorted(RULES, key=lambda r: (-rule_rank(r), r.rule_id)):
+        langs = ", ".join(sorted(rule.languages)) if rule.languages else "all"
+        table.add_row(rule.rule_id, rule.severity.value, rule.confidence, langs)
+    console.print(table)
+
+    from codesentry.analyzers.secrets import PROVIDER_RULES
+
+    table2 = Table(title="Credential rules")
+    table2.add_column("rule id", style="cyan", no_wrap=True)
+    table2.add_column("severity")
+    for rule in PROVIDER_RULES:
+        table2.add_row(rule.rule_id, rule.severity.value)
+    console.print(table2)
+
+
+def rule_rank(rule: object) -> int:
+    severity = getattr(rule, "severity", None)
+    return severity.rank if severity is not None else 0
+
+
+#: Every real subcommand. Used to decide whether argv is a command or a sentence.
+_COMMANDS = frozenset(
+    {
+        "scan", "ask", "check", "review-pr", "serve", "mcp", "rules",
+        "llm-check", "install-hooks", "uninstall-hooks",
+    }
+)
+
+
+def _looks_like_a_sentence(argv: list[str]) -> bool:
+    """True when argv is plain English rather than a subcommand.
+
+    Lets `codesentry "check auth.py for secrets"` work without typing `ask`.
+    Conservative on purpose: anything starting with a known command or an option
+    flag is left alone, so this can never shadow a real command or swallow a typo
+    that Typer would otherwise report helpfully.
+    """
+    if not argv:
+        return False
+    first = argv[0]
+    if first in _COMMANDS or first.startswith("-"):
+        return False
+    # A single bare token is far more likely a mistyped command than a request,
+    # and Typer's "no such command" error is more useful than a guess.
+    if len(argv) == 1 and " " not in first:
+        return False
+    return True
+
+
+def main_entrypoint() -> int:
+    """Console-script entry point with the natural-language shorthand."""
+    argv = sys.argv[1:]
+    if _looks_like_a_sentence(argv):
+        sys.argv = [sys.argv[0], "ask", *argv]
+    return app()  # type: ignore[no-any-return]
+
+
+if __name__ == "__main__":
+    sys.exit(main_entrypoint())

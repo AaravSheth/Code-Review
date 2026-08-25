@@ -1,0 +1,28 @@
+FROM python:3.12-slim
+
+# Security: Run as non-root user
+RUN useradd -m -u 1000 codesentry && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends git && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Install Python dependencies
+COPY pyproject.toml ./
+RUN pip install --no-cache-dir -e ".[static]" redis rq
+
+# Copy application code
+COPY src/ ./src/
+COPY README.md ./
+
+# Create temp directory with proper permissions
+RUN mkdir -p /tmp/codesentry && chown -R codesentry:codesentry /tmp/codesentry
+
+USER codesentry
+
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1
+
+CMD ["python", "-m", "codesentry.worker"]

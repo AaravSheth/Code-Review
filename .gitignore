@@ -1,0 +1,42 @@
+# Secrets — never commit. Rotate anything that lands here by accident;
+# deleting the line does not remove it from git history.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+service-account*.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# Tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+.tox/
+
+# Scan output
+*.sarif
+results.json
+codesentry-*.md
+codesentry-*.json
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+node_modules/
+.next/
