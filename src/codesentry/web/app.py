@@ -63,6 +63,7 @@ from codesentry.storage.supabase import SupabaseError, get_supabase
 from codesentry.web import ui
 from codesentry.web.security_headers import SecurityHeadersMiddleware
 from codesentry.web.store import JobStatus, RateLimiter, ScanStore
+from codesentry.help_bot import get_ai_response, get_quick_questions
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +150,12 @@ class ScanRequest(BaseModel):
 class AskRequest(BaseModel):
     request: str = Field(min_length=1, max_length=2000)
     dry_run: bool = False
+
+
+class HelpBotRequest(BaseModel):
+    """Request to the AI help bot."""
+
+    question: str = Field(min_length=1, max_length=1000)
 
 
 # ------------------------------------------------------------------------- pages
@@ -717,6 +724,138 @@ def _persist_result(db_scan_id: str | None, result: ScanResult) -> None:
         )
     except SupabaseError:
         logger.warning("could not persist result for scan %s", db_scan_id)
+
+
+# --------------------------------------------------------------------- help bot
+
+
+@app.get("/api/help/quick-questions")
+async def quick_questions() -> dict[str, Any]:
+    """Get list of quick questions for the help bot."""
+    return {"questions": get_quick_questions()}
+
+
+@app.post("/api/help/ask")
+async def help_bot_ask(
+    payload: HelpBotRequest = Body(...),
+) -> dict[str, Any]:
+    """Ask the AI help bot a question.
+    
+    Protected against prompt injection and jailbreaking attempts.
+    """
+    try:
+        response = await get_ai_response(payload.question)
+        return {
+            "success": True,
+            "response": response["answer"],
+            "safe": response.get("safe", True),
+            "meta": {
+                k: v for k, v in response.items() 
+                if k not in ["answer", "safe"]
+            }
+        }
+    except Exception as e:
+        logger.error(f"Help bot error: {e}")
+        return {
+            "success": False,
+            "response": "I apologize, but I encountered an error. Please try again or refer to the CLI_GUIDE.md documentation.",
+            "error": str(e),
+        }
+
+
+@app.post("/api/ask-finding")
+async def ask_about_finding(
+    request: Request,
+    user: UserDep,
+    payload: Annotated[dict, Body()],
+) -> dict[str, Any]:
+    """Ask about a specific finding with LLM fallback chain.
+    
+    Uses Gemini -> Groq fallback to handle quota exhaustion gracefully.
+    """
+    from codesentry.llm.client import LlmReviewer
+    from codesentry.llm.prompts import SYSTEM_PROMPT
+    
+    question = payload.get("question", "").strip()
+    scan_id = payload.get("scan_id")
+    finding_id = payload.get("finding_id")
+    
+    if not question:
+        return {"success": False, "error": "Question is required"}
+    
+    # Get LLM chain with fallback
+    llm_chain = settings.llm_chain()
+    if not llm_chain:
+        return {
+            "success": False,
+            "error": "No LLM configured",
+            "answer": "AI features require an API key. Set GEMINI_API_KEY or GROQ_API_KEY in .env file.\n\nGet free keys:\n• Gemini: https://makersuite.google.com/app/apikey\n• Groq: https://console.groq.com/keys",
+            "provider": None,
+        }
+    
+    # Try each provider in the fallback chain
+    reviewer = LlmReviewer(llm_chain)
+    attempts = []
+    
+    for config in llm_chain:
+        try:
+            from codesentry.llm.client import _transport_for
+            
+            transport = _transport_for(config.provider)
+            
+            # Build context-aware prompt
+            finding_context = ""
+            if finding_id and scan_id:
+                finding_context = f"\n\nContext: This question is about finding ID {finding_id} in scan {scan_id}."
+            
+            user_prompt = f"{question}{finding_context}"
+            
+            # Call the LLM
+            response = transport.complete(
+                system=SYSTEM_PROMPT,
+                user=user_prompt,
+                cfg=config,
+            )
+            
+            if response and response.strip():
+                return {
+                    "success": True,
+                    "answer": response.strip(),
+                    "provider": config.provider,
+                    "attempts": attempts,
+                }
+                
+        except Exception as e:
+            error_msg = str(e)
+            attempts.append(f"{config.provider}: {error_msg[:100]}")
+            logger.warning(f"LLM provider {config.provider} failed: {error_msg}")
+            
+            # Check if it's a quota error
+            if "429" in error_msg or "quota" in error_msg.lower() or "rate limit" in error_msg.lower():
+                # Continue to next provider
+                continue
+            else:
+                # For other errors, also try next provider
+                continue
+    
+    # All providers failed
+    quota_exhausted = any("429" in a or "quota" in a.lower() for a in attempts)
+    
+    if quota_exhausted:
+        return {
+            "success": False,
+            "error": "All LLM providers quota exhausted",
+            "answer": "⏸️ **All AI providers are currently rate-limited**\n\nAll configured AI providers (Gemini, Groq) have reached their quota limits. Please:\n\n1. **Wait a few minutes** and try again (free tier limits reset quickly)\n2. **Upgrade to paid tier** for higher limits\n3. **Add more providers** in .env file\n\nAttempted providers:\n" + "\n".join(f"• {a}" for a in attempts),
+            "attempts": attempts,
+            "quota_exhausted": True,
+        }
+    else:
+        return {
+            "success": False,
+            "error": "All LLM providers failed",
+            "answer": "❌ **Unable to connect to AI providers**\n\nAll configured providers failed. This could be due to:\n\n1. **Invalid API keys** - Check your .env file\n2. **Network issues** - Check your internet connection\n3. **Service outage** - Try again later\n\nAttempts:\n" + "\n".join(f"• {a}" for a in attempts),
+            "attempts": attempts,
+        }
 
 
 def create_app() -> FastAPI:

@@ -55,10 +55,23 @@ export function redactSecret(value: string): string {
   return `${v.slice(0, 4)}${'*'.repeat(Math.min(24, v.length - 4))}`
 }
 
-/** Truncate and redact a source line so it is safe to render and store. */
-export function safeEvidence(line: string, secret?: string): string {
+/**
+ * Truncate and redact a source line so it is safe to render and store.
+ *
+ * Accepts every candidate string to mask, longest first. Masking longest-first
+ * matters: if a rule captures both the full match and an inner group, redacting
+ * the short one first can leave the longer one partially visible.
+ */
+export function safeEvidence(line: string, ...secrets: Array<string | undefined>): string {
   let out = line.trim().slice(0, 240)
-  if (secret) out = out.split(secret).join(redactSecret(secret))
+
+  const unique = [...new Set(secrets.filter((s): s is string => !!s && s.length >= 4))].sort(
+    (a, b) => b.length - a.length
+  )
+
+  for (const secret of unique) {
+    out = out.split(secret).join(redactSecret(secret))
+  }
   return out
 }
 
@@ -135,12 +148,15 @@ type SecretRule = {
 }
 
 const SECRET_RULES: SecretRule[] = [
-  { id: 'secret.aws-access-key', title: 'AWS access key ID', re: /\b(AKIA|ASIA)[0-9A-Z]{16}\b/g, severity: 'critical', strong: true },
+  // Groups here are deliberately non-capturing: a capturing group that holds
+  // only part of the pattern (a prefix, say) would be the thing redacted, which
+  // masked "AKIA" and left the key body in plain sight.
+  { id: 'secret.aws-access-key', title: 'AWS access key ID', re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, severity: 'critical', strong: true },
   { id: 'secret.aws-secret-key', title: 'AWS secret access key', re: /aws_?secret_?access_?key\s*[:=]\s*['"]?([A-Za-z0-9/+=]{40})['"]?/gi, severity: 'critical', strong: true },
-  { id: 'secret.private-key', title: 'Private key material', re: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY( BLOCK)?-----/g, severity: 'critical', strong: true },
+  { id: 'secret.private-key', title: 'Private key material', re: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY(?: BLOCK)?-----/g, severity: 'critical', strong: true },
   { id: 'secret.github-token', title: 'GitHub token', re: /\b(gh[pousr]_[A-Za-z0-9]{36,})\b/g, severity: 'critical', strong: true },
   { id: 'secret.slack-token', title: 'Slack token', re: /\bxox[abposr]-[A-Za-z0-9-]{10,}\b/g, severity: 'critical', strong: true },
-  { id: 'secret.stripe-key', title: 'Stripe secret key', re: /\b(sk|rk)_(live|test)_[A-Za-z0-9]{20,}\b/g, severity: 'critical', strong: true },
+  { id: 'secret.stripe-key', title: 'Stripe secret key', re: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}\b/g, severity: 'critical', strong: true },
   { id: 'secret.google-api-key', title: 'Google API key', re: /\bAIza[0-9A-Za-z_-]{35}\b/g, severity: 'critical', strong: true },
   { id: 'secret.openai-key', title: 'OpenAI API key', re: /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/g, severity: 'critical', strong: true },
   { id: 'secret.anthropic-key', title: 'Anthropic API key', re: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g, severity: 'critical', strong: true },
@@ -166,13 +182,38 @@ type PatternRule = {
   recommendation: string
   /** Restrict to matching file extensions when the rule is language-specific. */
   ext?: RegExp
+  /**
+   * Additional patterns that must ALL match the same line.
+   *
+   * Lets a rule be expressed as a conjunction instead of one unreadable mega
+   * regex. The SQL injection rule needs this: a single pattern trying to span
+   * the SQL string breaks as soon as the string contains a quote, which
+   * `WHERE name = '` always does — so the most classic form of the bug was
+   * being missed.
+   */
+  all?: RegExp[]
 }
 
 const PATTERN_RULES: PatternRule[] = [
   {
     id: 'sec.sql-injection',
     title: 'SQL query built by string concatenation',
-    re: /(?:execute|query|cursor\.execute|raw)\s*\(\s*(?:f?['"][^'"]*(?:SELECT|INSERT|UPDATE|DELETE|DROP)[^'"]*['"]\s*(?:\+|%|\.format\(|,\s*\w)|`[^`]*\$\{)/gi,
+    // Conjunction: a query call, a SQL verb, and dynamic interpolation on the
+    // same line. Expressed as three patterns because a single one cannot span a
+    // SQL string that itself contains quotes.
+    re: /(?:execute|executemany|executescript|query|raw|prepare)\s*\(/i,
+    all: [
+      /\b(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|DROP\s+TABLE|UNION\s+SELECT)\b/i,
+      /*
+       * Interpolation, distinguished from parameter placeholders.
+       *
+       * `%` only counts when it appears AFTER a closing quote, i.e. as the
+       * formatting operator: `"... %s" % owner`. A bare `%s` inside the string
+       * followed by a separate argument — `execute("... %s", [name])` — is a
+       * correctly parameterised query and must not be reported.
+       */
+      /(?:\+\s*[A-Za-z_$]|['"]\s*%\s*[A-Za-z_({]|\.format\s*\(|\$\{|f["'`]|\|\|\s*[A-Za-z_$])/,
+    ],
     severity: 'critical',
     category: 'security',
     cwe: 'CWE-89',
@@ -360,7 +401,11 @@ export function analyseFile(
       rule.re.lastIndex = 0
       let m: RegExpExecArray | null
       while ((m = rule.re.exec(line)) !== null) {
-        const captured = m[1] ?? m[0] ?? ''
+        const whole = m[0] ?? ''
+        // The captured group is the value to *judge* (e.g. just the password out
+        // of a connection string); the whole match is also redacted, so a rule
+        // whose group covers only part of the pattern cannot leak the remainder.
+        const captured = m[1] ?? whole
         if (!captured) break
 
         /*
@@ -394,7 +439,7 @@ export function analyseFile(
           file_path: path,
           line_start: lineNo,
           line_end: lineNo,
-          evidence: safeEvidence(line, captured),
+          evidence: safeEvidence(line, whole, captured),
           confidence: isTemplate ? 0.35 : rule.strong ? 0.95 : 0.7,
           cwe: 'CWE-798',
           source: 'secret',
@@ -417,7 +462,12 @@ export function analyseFile(
       if (/^\s*(?:\/\/|#|\*)/.test(line) && !rule.id.startsWith('quality.')) continue
 
       rule.re.lastIndex = 0
-      if (rule.re.test(line)) {
+      if (!rule.re.test(line)) continue
+
+      // Conjunction rules: every extra pattern must also match this line.
+      if (rule.all?.some((extra) => !extra.test(line))) continue
+
+      {
         out.push({
           rule_id: rule.id,
           title: rule.title,

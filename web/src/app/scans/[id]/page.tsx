@@ -183,14 +183,14 @@ export default function ScanDetailPage() {
     }))
 
     try {
-      const question = `About the finding "${finding.title}" at ${finding.file_path}:${
-        finding.line_start ?? '?'
-      } (rule ${finding.rule_id}). ${prompt}`
-
-      const res = await fetch('/api/ask', {
+      const res = await fetch('/api/ask-finding', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question, scan_id: id, finding_id: finding.id }),
+        body: JSON.stringify({ 
+          question: prompt,
+          scan_id: id, 
+          finding_id: finding.id 
+        }),
       })
       const data = await res.json()
 
@@ -204,10 +204,8 @@ export default function ScanDetailPage() {
               ...existing.turns,
               {
                 q: prompt,
-                a: res.ok
-                  ? data.answer
-                  : `${data.error ?? 'Assistant failed'}${data.message ? ` — ${data.message}` : ''}`,
-                ok: res.ok,
+                a: data.answer || (data.error ? `Error: ${data.error}` : 'No response'),
+                ok: data.success,
               },
             ],
           },
@@ -220,7 +218,7 @@ export default function ScanDetailPage() {
           ...prev,
           [finding.id]: {
             busy: false,
-            turns: [...existing.turns, { q: prompt, a: (err as Error).message, ok: false }],
+            turns: [...existing.turns, { q: prompt, a: `Connection error: ${(err as Error).message}`, ok: false }],
           },
         }
       })
@@ -393,36 +391,65 @@ export default function ScanDetailPage() {
           title="Findings"
           subtitle={`${visible.length} shown of ${findings.length}`}
           action={
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-ink-dim">
-              <input
-                type="checkbox"
-                checked={showResolved}
-                onChange={(e) => setShowResolved(e.target.checked)}
-                className="h-3.5 w-3.5 rounded border-line bg-canvas accent-brand"
-              />
+            <div className="flex items-center gap-3">
+              {/* Clear All / Collapse All Button */}
+              {expanded.size > 0 && (
+                <button
+                  onClick={() => setExpanded(new Set())}
+                  className="flex items-center gap-1.5 rounded-md border border-line bg-elevated px-3 py-1.5 text-xs font-medium text-ink-dim transition-all hover:border-brand/40 hover:bg-brand/10 hover:text-brand"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M18 6 6 18M6 6l12 12" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  Collapse All
+                </button>
+              )}
+              
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-ink-dim">
+                <input
+                  type="checkbox"
+                  checked={showResolved}
+                  onChange={(e) => setShowResolved(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-line bg-canvas accent-brand"
+                />
               Include triaged
             </label>
           }
         />
 
         {/* severity filter */}
-        <div className="flex flex-wrap gap-2 border-b border-line px-5 py-3">
-          <button
-            onClick={() => setFilter('all')}
-            className={cx(
-              'rounded-md border px-2.5 py-1 text-2xs font-semibold uppercase tracking-wide transition-colors',
-              filter === 'all'
-                ? 'border-brand/40 bg-brand/10 text-brand'
-                : 'border-line bg-elevated text-ink-dim hover:text-ink'
-            )}
-          >
-            All {findings.filter((f) => f.status === 'open').length}
-          </button>
-          {ORDER.filter((s) => counts[s] > 0).map((s) => (
-            <button key={s} onClick={() => setFilter(s)} className={cx(filter === s && 'ring-1 ring-brand/40 rounded-md')}>
-              <SeverityBadge severity={s} count={counts[s]} />
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3">
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={() => setFilter('all')}
+              className={cx(
+                'rounded-md border px-2.5 py-1 text-2xs font-semibold uppercase tracking-wide transition-colors',
+                filter === 'all'
+                  ? 'border-brand/40 bg-brand/10 text-brand'
+                  : 'border-line bg-elevated text-ink-dim hover:text-ink'
+              )}
+            >
+              All {findings.filter((f) => f.status === 'open').length}
             </button>
-          ))}
+            {ORDER.filter((s) => counts[s] > 0).map((s) => (
+              <button key={s} onClick={() => setFilter(s)} className={cx(filter === s && 'ring-1 ring-brand/40 rounded-md')}>
+                <SeverityBadge severity={s} count={counts[s]} />
+              </button>
+            ))}
+          </div>
+          
+          {/* Expand All button (when nothing expanded) */}
+          {visible.length > 0 && expanded.size === 0 && (
+            <button
+              onClick={() => setExpanded(new Set(visible.map(f => f.id)))}
+              className="flex items-center gap-1.5 rounded-md border border-line bg-elevated px-3 py-1.5 text-xs font-medium text-ink-dim transition-all hover:border-brand/40 hover:bg-brand/10 hover:text-brand"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              Expand All
+            </button>
+          )}
         </div>
 
         {visible.length === 0 ? (
