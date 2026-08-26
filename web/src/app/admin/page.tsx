@@ -288,11 +288,25 @@ export default function AdminPage() {
   )
 }
 
+/** Falls back to initials: Google avatar URLs often 403 after the token ages. */
 function Avatar({ user }: { user: AdminUser }) {
-  if (user.avatar_url) {
-    // eslint-disable-next-line @next/next/no-img-element
-    return <img src={user.avatar_url} alt="" className="h-9 w-9 shrink-0 rounded-full" />
+  const [failed, setFailed] = useState(false)
+
+  if (user.avatar_url && !failed) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={user.avatar_url}
+        alt=""
+        width={36}
+        height={36}
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        className="h-9 w-9 shrink-0 rounded-full"
+      />
+    )
   }
+
   return (
     <span
       className={cx(
@@ -300,7 +314,7 @@ function Avatar({ user }: { user: AdminUser }) {
         user.role === 'admin' ? 'bg-brand/15 text-brand' : 'bg-elevated text-ink-dim'
       )}
     >
-      {user.email[0]?.toUpperCase()}
+      {(user.full_name || user.email || '?').charAt(0).toUpperCase()}
     </span>
   )
 }

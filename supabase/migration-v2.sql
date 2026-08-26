@@ -295,3 +295,88 @@ BEGIN
     RETURN NEW;
 END;
 $$;
+
+-- ---------------------------------------------------------------------------
+-- 11. Quota: administrators are unmetered.
+--     Overrides can_user_scan from schema.sql.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.can_user_scan(p_user_id UUID)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_status TEXT;
+    v_role   TEXT;
+    v_used   INT;
+    v_quota  INT;
+    v_reset  DATE;
+BEGIN
+    SELECT status, role, scans_used_today, scan_quota_per_day, quota_reset_at
+    INTO v_status, v_role, v_used, v_quota, v_reset
+    FROM public.profiles
+    WHERE user_id = p_user_id;
+
+    IF v_status IS NULL OR v_status <> 'approved' THEN
+        RETURN FALSE;
+    END IF;
+
+    -- Roll the daily counter over before comparing it against the limit.
+    IF v_reset < CURRENT_DATE THEN
+        UPDATE public.profiles
+        SET scans_used_today = 0, quota_reset_at = CURRENT_DATE
+        WHERE user_id = p_user_id;
+        v_used := 0;
+    END IF;
+
+    -- Admins are unmetered. The counter still increments, for reporting only.
+    IF v_role = 'admin' THEN
+        RETURN TRUE;
+    END IF;
+
+    RETURN COALESCE(v_used, 0) < COALESCE(v_quota, 0);
+END;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 12. Dashboard stats, with an `unlimited` flag so the UI can render
+--     "Unlimited" for admins instead of a countdown to zero.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.get_dashboard_stats(p_user_id UUID)
+RETURNS JSON
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_stats JSON;
+    v_role  TEXT;
+    v_quota INT;
+    v_used  INT;
+BEGIN
+    SELECT role, scan_quota_per_day, scans_used_today
+    INTO v_role, v_quota, v_used
+    FROM public.profiles WHERE user_id = p_user_id;
+
+    SELECT json_build_object(
+        'total_scans',       COUNT(*),
+        'total_findings',    COALESCE(SUM(findings_count), 0),
+        'critical_findings', COALESCE(SUM(critical_count), 0),
+        'high_findings',     COALESCE(SUM(high_count), 0),
+        'medium_findings',   COALESCE(SUM(medium_count), 0),
+        'low_findings',      COALESCE(SUM(low_count), 0),
+        'avg_duration_ms',   COALESCE(AVG(duration_ms) FILTER (WHERE status = 'completed'), 0),
+        'scans_today',       COUNT(*) FILTER (WHERE created_at::date = CURRENT_DATE),
+        'repos_scanned',     COUNT(DISTINCT repository_url),
+        'unlimited',         (v_role = 'admin'),
+        'quota_remaining',   CASE WHEN v_role = 'admin' THEN NULL
+                                  ELSE GREATEST(0, COALESCE(v_quota,0) - COALESCE(v_used,0)) END,
+        'quota_total',       CASE WHEN v_role = 'admin' THEN NULL ELSE v_quota END
+    ) INTO v_stats
+    FROM public.scans
+    WHERE user_id = p_user_id;
+
+    RETURN v_stats;
+END;
+$$;

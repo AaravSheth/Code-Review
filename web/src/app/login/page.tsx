@@ -20,7 +20,7 @@ function LoginCard() {
 
   // The callback route redirects here with ?error=… when the exchange fails.
   useEffect(() => {
-    const callbackError = params.get('error')
+    const callbackError = params?.get('error')
     if (callbackError) {
       setError({ title: 'Sign-in did not complete', detail: callbackError })
     }
@@ -30,7 +30,7 @@ function LoginCard() {
     setBusy(true)
     setError(null)
 
-    const next = params.get('next')
+    const next = params?.get('next')
     const redirectTo = new URL('/auth/callback', window.location.origin)
     if (next) redirectTo.searchParams.set('next', next)
 

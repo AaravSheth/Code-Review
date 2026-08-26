@@ -30,6 +30,8 @@ type Profile = {
   github_connected?: boolean
 }
 
+/** Admin quota is unmetered, so never show them the exhausted warning. */
+
 type Stats = {
   total_scans: number
   total_findings: number
@@ -37,8 +39,10 @@ type Stats = {
   high_findings: number
   repos_scanned: number
   avg_duration_ms: number
-  quota_remaining: number
-  quota_total: number
+  /** null for admins, who are unmetered. */
+  quota_remaining: number | null
+  quota_total: number | null
+  unlimited?: boolean
 }
 
 type Scan = {
@@ -152,11 +156,32 @@ export default function DashboardPage() {
       }
 
       const s = data.summary
-      toast.push({
-        tone: s.counts.critical > 0 ? 'error' : 'ok',
-        title: `Grade ${s.grade} · ${s.findings_count} finding${s.findings_count === 1 ? '' : 's'}`,
-        message: `${repoName(repo)} — ${s.files_analysed} files in ${(s.duration_ms / 1000).toFixed(1)}s`,
-      })
+
+      /*
+       * "0 findings" is ambiguous: it can mean a clean repository or that
+       * nothing was actually inspected. Say which, so a silent failure is not
+       * mistaken for a pass.
+       */
+      if (s.findings_count === 0 && s.files_analysed === 0) {
+        toast.push({
+          tone: 'error',
+          title: 'Nothing was analysed',
+          message:
+            'No reviewable source files were found, so this is not a clean result. Check the branch or pull request has source files, and see the scan page for details.',
+        })
+      } else if (s.findings_count === 0) {
+        toast.push({
+          tone: 'ok',
+          title: `Clean · grade ${s.grade}`,
+          message: `No issues found across ${s.files_analysed} file${s.files_analysed === 1 ? '' : 's'} in ${(s.duration_ms / 1000).toFixed(1)}s.`,
+        })
+      } else {
+        toast.push({
+          tone: s.counts.critical > 0 || s.counts.high > 0 ? 'error' : 'info',
+          title: `Grade ${s.grade} · ${s.findings_count} finding${s.findings_count === 1 ? '' : 's'}`,
+          message: `${repoName(repo)} — ${s.files_analysed} files in ${(s.duration_ms / 1000).toFixed(1)}s`,
+        })
+      }
 
       // Surface non-fatal degradations (AI unavailable, repo truncated).
       for (const note of s.notes ?? []) {
@@ -193,7 +218,9 @@ export default function DashboardPage() {
     </Button>
   )
 
-  const quotaExhausted = stats ? stats.quota_remaining <= 0 : false
+  // Admins are unmetered, so the quota warnings must not apply to them.
+  const unlimited = stats?.unlimited === true || profile?.role === 'admin'
+  const quotaExhausted = !unlimited && stats != null && (stats.quota_remaining ?? 0) <= 0
 
   return (
     <AppShell
@@ -232,9 +259,9 @@ export default function DashboardPage() {
             />
             <Stat
               label="Quota left today"
-              value={stats?.quota_remaining ?? 0}
-              tone={quotaExhausted ? 'critical' : 'brand'}
-              hint={`of ${stats?.quota_total ?? 0} per day`}
+              value={unlimited ? '∞' : (stats?.quota_remaining ?? 0)}
+              tone={unlimited ? 'brand' : quotaExhausted ? 'critical' : 'brand'}
+              hint={unlimited ? 'unlimited (administrator)' : `of ${stats?.quota_total ?? 0} per day`}
             />
           </div>
 

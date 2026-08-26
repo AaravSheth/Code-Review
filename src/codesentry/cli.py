@@ -467,10 +467,29 @@ def review_pr(
     head = pr.get("head") or {}
     head_ref = head.get("ref") if isinstance(head, dict) else None
 
+    # The branch lives in the *head* repository, which for a fork PR is not the
+    # base repo. Cloning the base repo at the fork's branch name always failed
+    # with "Repository not found", so most real pull requests were unreviewable.
+    head_repo = head.get("repo") if isinstance(head, dict) else None
+    head_slug = head_repo.get("full_name") if isinstance(head_repo, dict) else None
+
+    if isinstance(head_slug, str) and head_slug:
+        clone_slug = head_slug
+        clone_ref = head_ref if isinstance(head_ref, str) else None
+    else:
+        # Fork deleted after the PR was opened: fall back to the base repo's
+        # default branch. The diff still bounds what gets reported.
+        clone_slug = ref.slug
+        clone_ref = None
+        console.print(
+            "[yellow]The head repository is unavailable (fork likely deleted); "
+            "using the base repository instead.[/yellow]"
+        )
+
     try:
-        validated = validate_repo_url(f"https://github.com/{ref.slug}")
-        with console.status("Cloning head branch…"):
-            repo_in = clone_repository(validated, ref=head_ref if isinstance(head_ref, str) else None)
+        validated = validate_repo_url(f"https://github.com/{clone_slug}")
+        with console.status(f"Cloning {clone_slug}…"):
+            repo_in = clone_repository(validated, ref=clone_ref)
     except (UrlRejected, RepoIngestError) as exc:
         err_console.print(f"[red]{exc}[/red]")
         raise typer.Exit(2) from None

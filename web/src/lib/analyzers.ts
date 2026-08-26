@@ -74,16 +74,51 @@ function entropy(s: string): number {
   return h
 }
 
-const PLACEHOLDER =
+const PLACEHOLDER_PREFIX =
   /^(x{3,}|y{3,}|\*{3,}|\.{3,}|changeme|placeholder|your[-_]?\w*|example|sample|dummy|test|fake|todo|none|null|undefined|redacted|xxx+|abc123|secret|password|<[^>]+>|\$\{[^}]+\}|process\.env\.|os\.environ)/i
+
+/**
+ * Words that appear *anywhere* inside a stub value. Checked unanchored because
+ * real-world placeholders keep the vendor prefix, e.g.
+ * `sk-your-openai-api-key-here`, which an anchored pattern would miss and
+ * report as a live key.
+ */
+const PLACEHOLDER_ANYWHERE =
+  /(your[-_]?(?:api|openai|secret|token|key|app)?|goes[-_]?here|[-_]here$|changeme|change[-_]me|placeholder|replace[-_]?me|example|sample|dummy|insert[-_]?your|my[-_]?secret|todo|xxxx+|\.{3,}|\*{4,})/i
+
+/** True when a value is a stub rather than a live credential. */
+export function looksPlaceholder(value: string): boolean {
+  const v = value.trim().replace(/^['"`]|['"`]$/g, '')
+  if (PLACEHOLDER_PREFIX.test(v)) return true
+  if (PLACEHOLDER_ANYWHERE.test(v)) return true
+  // Interpolation or an env lookup is correct practice, not a leak.
+  if (/\$\{|process\.env|os\.getenv|os\.environ|ENV\[/.test(v)) return true
+  // A run of asterisks means it was already redacted.
+  if (/\*{4,}/.test(v)) return true
+  return false
+}
 
 function looksReal(value: string): boolean {
   const v = value.trim().replace(/^['"`]|['"`]$/g, '')
   if (v.length < 12) return false
-  if (PLACEHOLDER.test(v)) return false
-  // Template interpolation or env lookup is correct practice, not a leak.
-  if (/\$\{|process\.env|os\.getenv|os\.environ|ENV\[/.test(v)) return false
+  if (looksPlaceholder(v)) return false
   return entropy(v) > 3.2
+}
+
+/**
+ * Template files exist to hold fake values, so a match there is far more likely
+ * to be documentation than a leak. Findings in them are downgraded rather than
+ * suppressed, because a genuine key committed to `.env.example` is still real.
+ */
+const TEMPLATE_FILE =
+  /(\.example$|\.sample$|\.template$|\.dist$|\.env\.example|\.env\.sample|\.env\.template|(^|\/)(example|sample|template)[^/]*$|README|\.md$)/i
+
+const DOWNGRADE: Record<Severity, Severity> = {
+  critical: 'low',
+  high: 'low',
+  medium: 'low',
+  low: 'info',
+  info: 'info',
 }
 
 /* -------------------------------------------------------------------------- */
@@ -312,6 +347,7 @@ export function analyseFile(
   const out: RawFinding[] = []
   const lines = content.split('\n')
   const relevant = (n: number) => !onlyLines || onlyLines.has(n)
+  const isTemplate = TEMPLATE_FILE.test(path)
 
   // --- secrets ---
   for (const rule of SECRET_RULES) {
@@ -326,21 +362,40 @@ export function analyseFile(
       while ((m = rule.re.exec(line)) !== null) {
         const captured = m[1] ?? m[0] ?? ''
         if (!captured) break
-        if (!rule.strong && !looksReal(captured)) continue
+
+        /*
+         * The placeholder gate applies to every rule, including the
+         * unambiguous formats. A value like `sk-your-openai-api-key-here`
+         * matches the OpenAI key shape exactly but is documentation, and
+         * reporting it as critical destroys trust in the whole report.
+         */
+        if (looksPlaceholder(captured)) {
+          if (!rule.re.global) break
+          continue
+        }
+        if (!rule.strong && !looksReal(captured)) {
+          if (!rule.re.global) break
+          continue
+        }
+
+        const severity = isTemplate ? DOWNGRADE[rule.severity] : rule.severity
 
         out.push({
           rule_id: rule.id,
-          title: rule.title,
-          description: `A credential appears to be committed in source at ${path}:${lineNo}. Anything in version control should be treated as public — repository history keeps the value even after it is deleted.`,
-          recommendation:
-            'Revoke and rotate this credential now, then load it from an environment variable or a secrets manager. Purge it from git history if the repository is shared.',
-          severity: rule.severity,
+          title: isTemplate ? `${rule.title} in a template file` : rule.title,
+          description: isTemplate
+            ? `A value matching the ${rule.title} format appears in ${path}:${lineNo}. Template files normally hold examples, so this is reported at reduced severity — confirm it is not a real credential.`
+            : `A credential appears to be committed in source at ${path}:${lineNo}. Anything in version control should be treated as public — repository history keeps the value even after it is deleted.`,
+          recommendation: isTemplate
+            ? 'If this is a real credential, revoke it and replace the value with an obvious placeholder.'
+            : 'Revoke and rotate this credential now, then load it from an environment variable or a secrets manager. Purge it from git history if the repository is shared.',
+          severity,
           category: 'secret',
           file_path: path,
           line_start: lineNo,
           line_end: lineNo,
           evidence: safeEvidence(line, captured),
-          confidence: rule.strong ? 0.95 : 0.7,
+          confidence: isTemplate ? 0.35 : rule.strong ? 0.95 : 0.7,
           cwe: 'CWE-798',
           source: 'secret',
         })

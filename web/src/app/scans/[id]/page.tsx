@@ -410,10 +410,18 @@ export default function ScanDetailPage() {
                 <path d="M20 6 9 17l-5-5" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             }
-            title={findings.length === 0 ? 'No findings' : 'Nothing matches this filter'}
+            title={
+              findings.length === 0
+                ? (scan.files_analysed ?? 0) === 0
+                  ? 'Nothing was analysed'
+                  : 'No findings'
+                : 'Nothing matches this filter'
+            }
             description={
               findings.length === 0
-                ? 'The analysers and the model found no issues in the files that were reviewed.'
+                ? (scan.files_analysed ?? 0) === 0
+                  ? 'No reviewable source files were found, so this is not a clean result. Lockfiles, binaries and vendored directories are skipped — check the target actually contains source code.'
+                  : `The analysers and the model found no issues across ${scan.files_analysed} reviewed file${scan.files_analysed === 1 ? '' : 's'}.`
                 : 'Clear the severity filter or include triaged findings.'
             }
           />

@@ -125,7 +125,13 @@ async function callGemini(prompt: string, json: boolean): Promise<string> {
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         generationConfig: {
           temperature: Number(process.env.AI_TEMPERATURE ?? 0.2),
-          maxOutputTokens: Number(process.env.AI_MAX_TOKENS ?? 4096),
+          /*
+           * Gemini 3.x counts internal reasoning against maxOutputTokens, and
+           * reasoning on a large code bundle can run to thousands of tokens.
+           * At 4096 the JSON was being cut mid-object, which surfaced as
+           * "AI response was not valid JSON". The ceiling is deliberately high.
+           */
+          maxOutputTokens: Number(process.env.AI_MAX_TOKENS ?? 32768),
           ...(json ? { responseMimeType: 'application/json' } : {}),
         },
         safetySettings: [
@@ -144,8 +150,26 @@ async function callGemini(prompt: string, json: boolean): Promise<string> {
   }
 
   const data = await res.json()
-  const text = data?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text ?? '').join('')
-  if (!text) throw new Error('gemini returned no content')
+  const candidate = data?.candidates?.[0]
+  const text = candidate?.content?.parts
+    ?.map((p: { text?: string }) => p.text ?? '')
+    .join('')
+
+  if (!text) {
+    // Distinguish an exhausted budget from a safety block or empty reply.
+    const reason = candidate?.finishReason ?? 'unknown'
+    if (reason === 'MAX_TOKENS') {
+      throw new Error(
+        'gemini hit the output token limit before returning content — raise AI_MAX_TOKENS'
+      )
+    }
+    throw new Error(`gemini returned no content (finishReason: ${reason})`)
+  }
+
+  if (candidate?.finishReason === 'MAX_TOKENS') {
+    // Content exists but is cut short; extractJson will try to salvage it.
+    return text
+  }
   return text
 }
 
@@ -220,23 +244,87 @@ async function generate(prompt: string, json: boolean): Promise<{ text: string; 
 /* JSON extraction                                                            */
 /* -------------------------------------------------------------------------- */
 
-/** Models sometimes wrap JSON in fences or add a preamble. Recover from both. */
+/**
+ * Models wrap JSON in fences, add a preamble, or get truncated mid-object when
+ * the token budget runs out. Recover from all three rather than throwing away a
+ * response that contains usable findings.
+ */
 function extractJson(text: string): unknown {
-  const cleaned = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '')
+  const cleaned = text
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/```\s*$/, '')
+
+  // 1. Straight parse.
   try {
     return JSON.parse(cleaned)
   } catch {
-    const start = cleaned.indexOf('{')
-    const end = cleaned.lastIndexOf('}')
-    if (start !== -1 && end > start) {
-      try {
-        return JSON.parse(cleaned.slice(start, end + 1))
-      } catch {
-        /* fall through */
+    /* continue */
+  }
+
+  // 2. Trim any prose around the outermost object.
+  const start = cleaned.indexOf('{')
+  const end = cleaned.lastIndexOf('}')
+  if (start !== -1 && end > start) {
+    try {
+      return JSON.parse(cleaned.slice(start, end + 1))
+    } catch {
+      /* continue */
+    }
+  }
+
+  // 3. Truncated output: salvage the summary and every complete finding object
+  //    by scanning the findings array with a brace-depth counter.
+  if (start !== -1) {
+    const body = cleaned.slice(start)
+    const summaryMatch = body.match(/"summary"\s*:\s*"((?:[^"\\]|\\.)*)"/)
+    const summary = summaryMatch?.[1]?.replace(/\\"/g, '"') ?? ''
+
+    const findings: unknown[] = []
+    const arrayStart = body.indexOf('[', body.indexOf('"findings"'))
+    if (arrayStart !== -1) {
+      let depth = 0
+      let objStart = -1
+      let inString = false
+      let escaped = false
+
+      for (let i = arrayStart; i < body.length; i++) {
+        const ch = body[i]
+        if (escaped) {
+          escaped = false
+          continue
+        }
+        if (ch === '\\') {
+          escaped = true
+          continue
+        }
+        if (ch === '"') {
+          inString = !inString
+          continue
+        }
+        if (inString) continue
+
+        if (ch === '{') {
+          if (depth === 0) objStart = i
+          depth++
+        } else if (ch === '}') {
+          depth--
+          if (depth === 0 && objStart !== -1) {
+            try {
+              findings.push(JSON.parse(body.slice(objStart, i + 1)))
+            } catch {
+              /* skip malformed object */
+            }
+            objStart = -1
+          }
+        }
       }
     }
-    throw new Error('AI response was not valid JSON')
+
+    if (summary || findings.length > 0) return { summary, findings }
   }
+
+  throw new Error('AI response was not valid JSON')
 }
 
 const SEVERITIES = new Set(['critical', 'high', 'medium', 'low', 'info'])

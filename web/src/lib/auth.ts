@@ -44,8 +44,11 @@ export async function requireUser(
 ): Promise<AuthOk | AuthFail> {
   const { requireApproved = true, requireAdmin = false } = opts
 
-  const cookieStore = await cookies()
-  const supabase = createRouteHandlerClient({ cookies: () => cookieStore })
+  /*
+   * `cookies` is passed unresolved on purpose: on Next 15 it returns a promise
+   * and auth-helpers awaits it itself. Awaiting here is a type error.
+   */
+  const supabase = createRouteHandlerClient({ cookies })
 
   const {
     data: { user },

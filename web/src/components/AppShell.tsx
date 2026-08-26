@@ -25,6 +25,75 @@ export type ShellProfile = {
   scans_used_today: number
 }
 
+/**
+ * Profile cache, module-scoped so it survives client-side navigation.
+ *
+ * Without this every page mount restarted the fetch, so the sidebar rebuilt
+ * without the Admin entry until the request resolved — the link visibly
+ * vanished and reappeared on each navigation.
+ */
+let cachedProfile: ShellProfile | null = null
+let inFlight: Promise<ShellProfile | null> | null = null
+
+function loadProfile(): Promise<ShellProfile | null> {
+  if (cachedProfile) return Promise.resolve(cachedProfile)
+  if (inFlight) return inFlight
+
+  inFlight = fetch('/api/profile')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      cachedProfile = d?.profile ?? null
+      return cachedProfile
+    })
+    .catch(() => null)
+    .finally(() => {
+      inFlight = null
+    })
+
+  return inFlight
+}
+
+/** Call after an action that changes the profile, e.g. quota use or approval. */
+export function invalidateProfileCache() {
+  cachedProfile = null
+}
+
+/** Avatar that degrades to initials when the image fails to load. */
+function Avatar({ profile, size = 20 }: { profile: ShellProfile | null; size?: number }) {
+  const [failed, setFailed] = useState(false)
+  const initial = (profile?.full_name || profile?.email || '?').charAt(0).toUpperCase()
+
+  /*
+   * Google avatar URLs (lh3.googleusercontent.com) intermittently 403 once the
+   * OAuth image token ages out, which rendered a broken-image glyph. Falling
+   * back to initials keeps the header intact.
+   */
+  if (!profile?.avatar_url || failed) {
+    return (
+      <span
+        className="flex shrink-0 items-center justify-center rounded-full bg-brand/20 font-semibold text-brand"
+        style={{ width: size, height: size, fontSize: size * 0.5 }}
+      >
+        {initial}
+      </span>
+    )
+  }
+
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={profile.avatar_url}
+      alt=""
+      width={size}
+      height={size}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className="shrink-0 rounded-full"
+      style={{ width: size, height: size }}
+    />
+  )
+}
+
 const ICONS: Record<string, ReactNode> = {
   dashboard: (
     <path d="M3 13h8V3H3v10Zm10 8h8V11h-8v10ZM3 21h8v-6H3v6ZM13 9h8V3h-8v6Z" />
@@ -118,15 +187,19 @@ export function AppShell({
   const pathname = usePathname()
   const router = useRouter()
   const supabase = createClientComponentClient()
-  const [profile, setProfile] = useState<ShellProfile | null>(null)
+  // Seed from cache so the Admin link renders on the first paint after nav.
+  const [profile, setProfile] = useState<ShellProfile | null>(cachedProfile)
   const [menuOpen, setMenuOpen] = useState(false)
   const [navOpen, setNavOpen] = useState(false)
 
   useEffect(() => {
-    fetch('/api/profile')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => d && setProfile(d.profile))
-      .catch(() => {})
+    let active = true
+    loadProfile().then((p) => {
+      if (active && p) setProfile(p)
+    })
+    return () => {
+      active = false
+    }
   }, [])
 
   // Close the mobile drawer whenever the route changes.
@@ -137,7 +210,8 @@ export function AppShell({
     router.push('/login')
   }
 
-  const items = profile?.role === 'admin' ? [...NAV, { name: 'Admin', href: '/admin', icon: 'admin' }] : NAV
+  const isAdmin = profile?.role === 'admin'
+  const items = isAdmin ? [...NAV, { name: 'Admin', href: '/admin', icon: 'admin' }] : NAV
   const quotaLeft = profile ? Math.max(0, profile.scan_quota_per_day - profile.scans_used_today) : null
 
   const nav = (
@@ -173,26 +247,39 @@ export function AppShell({
         </div>
         {nav}
         <div className="mt-auto p-4">
-          {quotaLeft !== null && profile && (
-            <div className="rounded-xl border border-line bg-canvas p-3">
-              <div className="flex items-center justify-between text-2xs font-medium uppercase tracking-wide text-ink-faint">
-                <span>Daily quota</span>
-                <span className="nums text-ink-dim">
-                  {quotaLeft}/{profile.scan_quota_per_day}
-                </span>
+          {profile && isAdmin ? (
+            <div className="rounded-xl border border-brand/25 bg-brand/5 p-3">
+              <div className="flex items-center justify-between text-2xs font-medium uppercase tracking-wide">
+                <span className="text-ink-faint">Daily quota</span>
+                <span className="text-brand">Unlimited</span>
               </div>
-              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-elevated">
-                <div
-                  className={cx(
-                    'h-full rounded-full transition-all',
-                    quotaLeft === 0 ? 'bg-critical' : 'bg-brand'
-                  )}
-                  style={{
-                    width: `${(quotaLeft / Math.max(1, profile.scan_quota_per_day)) * 100}%`,
-                  }}
-                />
-              </div>
+              <p className="mt-1.5 text-2xs text-ink-faint">
+                {profile.scans_used_today} run today
+              </p>
             </div>
+          ) : (
+            quotaLeft !== null &&
+            profile && (
+              <div className="rounded-xl border border-line bg-canvas p-3">
+                <div className="flex items-center justify-between text-2xs font-medium uppercase tracking-wide text-ink-faint">
+                  <span>Daily quota</span>
+                  <span className="nums text-ink-dim">
+                    {quotaLeft}/{profile.scan_quota_per_day}
+                  </span>
+                </div>
+                <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-elevated">
+                  <div
+                    className={cx(
+                      'h-full rounded-full transition-all',
+                      quotaLeft === 0 ? 'bg-critical' : 'bg-brand'
+                    )}
+                    style={{
+                      width: `${(quotaLeft / Math.max(1, profile.scan_quota_per_day)) * 100}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )
           )}
         </div>
       </aside>
@@ -242,14 +329,7 @@ export function AppShell({
                   aria-haspopup="menu"
                   aria-expanded={menuOpen}
                 >
-                  {profile?.avatar_url ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img src={profile.avatar_url} alt="" className="h-5 w-5 rounded-full" />
-                  ) : (
-                    <span className="flex h-5 w-5 items-center justify-center rounded-full bg-brand/20 text-2xs font-semibold text-brand">
-                      {(profile?.email ?? '?').charAt(0).toUpperCase()}
-                    </span>
-                  )}
+                  <Avatar profile={profile} size={20} />
                   <span className="hidden max-w-[10rem] truncate sm:block">
                     {profile?.email ?? <Spinner size={12} />}
                   </span>

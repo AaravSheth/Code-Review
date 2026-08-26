@@ -86,11 +86,44 @@ def _host_allowed(host: str) -> bool:
     return any(host.endswith(f".{allowed}") for allowed in ALLOWED_HOSTS)
 
 
+# RFC 6052 well-known prefix for NAT64. IPv6-only networks (including most
+# mobile hotspots) synthesise AAAA records in this range that wrap a real public
+# IPv4 address. Python marks the whole range `is_reserved`, so treating it as
+# non-public rejects github.com outright on those networks.
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL_USE = ipaddress.ip_network("64:ff9b:1::/48")
+
+
+def _unwrap_translated(addr: ipaddress.IPv4Address | ipaddress.IPv6Address):
+    """Return the embedded IPv4 for translated addresses, else the input.
+
+    Unwrapping matters for security as well as connectivity: an attacker could
+    point a hostname at `::ffff:127.0.0.1` or `64:ff9b::169.254.169.254` to
+    smuggle a private destination past a naive IPv6 check. Extracting the
+    embedded IPv4 means the private-range test below still catches those.
+    """
+    if not isinstance(addr, ipaddress.IPv6Address):
+        return addr
+
+    mapped = addr.ipv4_mapped
+    if mapped is not None:
+        return mapped
+
+    if addr in _NAT64_WELL_KNOWN or addr in _NAT64_LOCAL_USE:
+        # The embedded IPv4 sits in the low 32 bits of the well-known prefix.
+        return ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
+
+    return addr
+
+
 def _ip_is_public(ip: str) -> bool:
     try:
         addr = ipaddress.ip_address(ip)
     except ValueError:
         return False
+
+    addr = _unwrap_translated(addr)
+
     return not (
         addr.is_private
         or addr.is_loopback
