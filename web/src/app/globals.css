@@ -1,0 +1,235 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ===========================================================================
+   CodeSentinel design tokens
+   Dark-first "security console" palette. Near-black canvas, layered surfaces,
+   a single teal brand accent for actions, and severity colours that carry all
+   the semantic weight. No gradient soup.
+   =========================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  --canvas: 8 9 12;
+  --surface: 15 17 22;
+  --elevated: 21 24 31;
+  --raised: 28 32 41;
+
+  --border: 35 38 47;
+  --border-soft: 26 29 36;
+  --border-strong: 52 57 70;
+
+  --text: 232 237 247;
+  --text-dim: 154 166 189;
+  --text-faint: 107 118 137;
+
+  --brand: 45 212 191;
+  --brand-dark: 13 148 136;
+  --brand-glow: 45 212 191;
+}
+
+* {
+  border-color: rgb(var(--border));
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background-color: rgb(var(--canvas));
+  color: rgb(var(--text));
+  min-height: 100vh;
+  font-feature-settings: 'cv11', 'ss01';
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Ambient depth: two soft radial washes instead of a flat gradient bar. */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(60rem 40rem at 12% -10%, rgb(45 212 191 / 0.06), transparent 70%),
+    radial-gradient(50rem 35rem at 100% 0%, rgb(56 189 248 / 0.05), transparent 70%);
+}
+
+/* Keep app content above the ambient wash. */
+body > * {
+  position: relative;
+  z-index: 1;
+}
+
+::selection {
+  background: rgb(var(--brand) / 0.28);
+  color: rgb(var(--text));
+}
+
+/* --------------------------------------------------------------------------
+   Scrollbars
+   -------------------------------------------------------------------------- */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: rgb(var(--canvas));
+}
+::-webkit-scrollbar-thumb {
+  background: rgb(var(--border-strong));
+  border-radius: 9999px;
+  border: 2px solid rgb(var(--canvas));
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--text-faint));
+}
+
+/* --------------------------------------------------------------------------
+   Focus: single consistent ring, visible on every interactive element.
+   -------------------------------------------------------------------------- */
+:focus-visible {
+  outline: 2px solid rgb(var(--brand));
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+@layer components {
+  /* Frosted panel used for cards, tables and modals. */
+  .panel {
+    background-color: rgb(var(--surface) / 0.9);
+    border: 1px solid rgb(var(--border));
+    border-radius: 14px;
+    backdrop-filter: blur(12px);
+  }
+
+  .panel-hover {
+    transition: border-color 0.18s ease, background-color 0.18s ease,
+      transform 0.18s ease;
+  }
+  .panel-hover:hover {
+    border-color: rgb(var(--border-strong));
+    background-color: rgb(var(--elevated) / 0.9);
+  }
+
+  /* Hairline separator that fades at both ends. */
+  .hairline {
+    height: 1px;
+    background: linear-gradient(
+      90deg,
+      transparent,
+      rgb(var(--border)) 15%,
+      rgb(var(--border)) 85%,
+      transparent
+    );
+  }
+
+  /* Thin severity stripe down the left edge of a finding row. */
+  .stripe {
+    position: relative;
+    overflow: hidden;
+  }
+  .stripe::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 3px;
+    background: currentColor;
+  }
+}
+
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+  .text-pretty {
+    text-wrap: pretty;
+  }
+
+  /* Tabular figures so metric columns do not jitter as numbers change. */
+  .nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .grid-lines {
+    background-image:
+      linear-gradient(rgb(var(--border-soft)) 1px, transparent 1px),
+      linear-gradient(90deg, rgb(var(--border-soft)) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: radial-gradient(50rem 30rem at 50% 0%, #000, transparent 75%);
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Motion, gated behind the reduced-motion preference.
+   -------------------------------------------------------------------------- */
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgb(var(--brand-glow) / 0.4);
+  }
+  70% {
+    box-shadow: 0 0 0 10px rgb(var(--brand-glow) / 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgb(var(--brand-glow) / 0);
+  }
+}
+
+@keyframes shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.animate-rise {
+  animation: rise 0.28s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.animate-pulse-ring {
+  animation: pulse-ring 1.8s ease-out infinite;
+}
+
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  background: rgb(var(--elevated));
+}
+.skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgb(255 255 255 / 0.04),
+    transparent
+  );
+  animation: shimmer 1.4s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

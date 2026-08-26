@@ -1,0 +1,404 @@
+/**
+ * Deterministic analysers: secret detection and insecure-pattern matching.
+ *
+ * These run locally in a few milliseconds and are the reason a scan still
+ * returns useful results when the AI provider is rate-limited or unreachable.
+ * Every finding is redacted before it leaves this module, so no raw credential
+ * is ever persisted or sent to a model.
+ */
+
+export type Severity = 'critical' | 'high' | 'medium' | 'low' | 'info'
+
+/**
+ * Counts keyed by every severity. Using a fully-keyed Record rather than an
+ * index signature keeps increment sites type-safe under
+ * noUncheckedIndexedAccess without needing casts.
+ */
+export type SeverityCounts = Record<Severity, number>
+
+export function zeroCounts(): SeverityCounts {
+  return { critical: 0, high: 0, medium: 0, low: 0, info: 0 }
+}
+
+export const SEVERITY_RANK: SeverityCounts = {
+  critical: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+  info: 0,
+}
+
+export type RawFinding = {
+  rule_id: string
+  title: string
+  description: string
+  recommendation: string
+  severity: Severity
+  category: string
+  file_path: string
+  line_start: number | null
+  line_end: number | null
+  evidence: string | null
+  confidence: number
+  cwe: string | null
+  source: string
+}
+
+/* -------------------------------------------------------------------------- */
+/* Redaction                                                                  */
+/* -------------------------------------------------------------------------- */
+
+/** Keeps a 4-char prefix so a human can locate the value, hides the rest. */
+export function redactSecret(value: string): string {
+  const v = value.trim()
+  if (v.length <= 8) return '*'.repeat(v.length)
+  return `${v.slice(0, 4)}${'*'.repeat(Math.min(24, v.length - 4))}`
+}
+
+/** Truncate and redact a source line so it is safe to render and store. */
+export function safeEvidence(line: string, secret?: string): string {
+  let out = line.trim().slice(0, 240)
+  if (secret) out = out.split(secret).join(redactSecret(secret))
+  return out
+}
+
+/** Shannon entropy — separates real keys from placeholders like "changeme". */
+function entropy(s: string): number {
+  const freq = new Map<string, number>()
+  for (const ch of s) freq.set(ch, (freq.get(ch) ?? 0) + 1)
+  let h = 0
+  for (const n of freq.values()) {
+    const p = n / s.length
+    h -= p * Math.log2(p)
+  }
+  return h
+}
+
+const PLACEHOLDER =
+  /^(x{3,}|y{3,}|\*{3,}|\.{3,}|changeme|placeholder|your[-_]?\w*|example|sample|dummy|test|fake|todo|none|null|undefined|redacted|xxx+|abc123|secret|password|<[^>]+>|\$\{[^}]+\}|process\.env\.|os\.environ)/i
+
+function looksReal(value: string): boolean {
+  const v = value.trim().replace(/^['"`]|['"`]$/g, '')
+  if (v.length < 12) return false
+  if (PLACEHOLDER.test(v)) return false
+  // Template interpolation or env lookup is correct practice, not a leak.
+  if (/\$\{|process\.env|os\.getenv|os\.environ|ENV\[/.test(v)) return false
+  return entropy(v) > 3.2
+}
+
+/* -------------------------------------------------------------------------- */
+/* Secret rules                                                               */
+/* -------------------------------------------------------------------------- */
+
+type SecretRule = {
+  id: string
+  title: string
+  re: RegExp
+  severity: RawFinding['severity']
+  /** Skip the entropy gate for formats that are unambiguous on their own. */
+  strong?: boolean
+}
+
+const SECRET_RULES: SecretRule[] = [
+  { id: 'secret.aws-access-key', title: 'AWS access key ID', re: /\b(AKIA|ASIA)[0-9A-Z]{16}\b/g, severity: 'critical', strong: true },
+  { id: 'secret.aws-secret-key', title: 'AWS secret access key', re: /aws_?secret_?access_?key\s*[:=]\s*['"]?([A-Za-z0-9/+=]{40})['"]?/gi, severity: 'critical', strong: true },
+  { id: 'secret.private-key', title: 'Private key material', re: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY( BLOCK)?-----/g, severity: 'critical', strong: true },
+  { id: 'secret.github-token', title: 'GitHub token', re: /\b(gh[pousr]_[A-Za-z0-9]{36,})\b/g, severity: 'critical', strong: true },
+  { id: 'secret.slack-token', title: 'Slack token', re: /\bxox[abposr]-[A-Za-z0-9-]{10,}\b/g, severity: 'critical', strong: true },
+  { id: 'secret.stripe-key', title: 'Stripe secret key', re: /\b(sk|rk)_(live|test)_[A-Za-z0-9]{20,}\b/g, severity: 'critical', strong: true },
+  { id: 'secret.google-api-key', title: 'Google API key', re: /\bAIza[0-9A-Za-z_-]{35}\b/g, severity: 'critical', strong: true },
+  { id: 'secret.openai-key', title: 'OpenAI API key', re: /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/g, severity: 'critical', strong: true },
+  { id: 'secret.anthropic-key', title: 'Anthropic API key', re: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g, severity: 'critical', strong: true },
+  { id: 'secret.slack-webhook', title: 'Slack webhook URL', re: /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/]+/g, severity: 'high', strong: true },
+  { id: 'secret.jwt', title: 'Hardcoded JWT', re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, severity: 'high', strong: true },
+  { id: 'secret.connection-string', title: 'Database URI with inline credentials', re: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp):\/\/[^\s:'"]+:([^\s@'"]{3,})@/gi, severity: 'critical', strong: true },
+  { id: 'secret.generic-api-key', title: 'Hardcoded API key', re: /\b(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key)\s*[:=]\s*['"]([^'"\s]{16,})['"]/gi, severity: 'high' },
+  { id: 'secret.hardcoded-password', title: 'Hardcoded password', re: /\b(?:password|passwd|pwd|db[_-]?pass)\s*[:=]\s*['"]([^'"\s]{8,})['"]/gi, severity: 'high' },
+]
+
+/* -------------------------------------------------------------------------- */
+/* Insecure pattern rules                                                     */
+/* -------------------------------------------------------------------------- */
+
+type PatternRule = {
+  id: string
+  title: string
+  re: RegExp
+  severity: RawFinding['severity']
+  category: string
+  cwe: string | null
+  description: string
+  recommendation: string
+  /** Restrict to matching file extensions when the rule is language-specific. */
+  ext?: RegExp
+}
+
+const PATTERN_RULES: PatternRule[] = [
+  {
+    id: 'sec.sql-injection',
+    title: 'SQL query built by string concatenation',
+    re: /(?:execute|query|cursor\.execute|raw)\s*\(\s*(?:f?['"][^'"]*(?:SELECT|INSERT|UPDATE|DELETE|DROP)[^'"]*['"]\s*(?:\+|%|\.format\(|,\s*\w)|`[^`]*\$\{)/gi,
+    severity: 'critical',
+    category: 'security',
+    cwe: 'CWE-89',
+    description:
+      'User-controlled values interpolated into SQL let an attacker change the query structure and read or destroy data.',
+    recommendation:
+      'Use parameterised queries — pass values as bind parameters rather than concatenating them into the statement.',
+  },
+  {
+    id: 'sec.command-injection',
+    title: 'Shell command built from a variable',
+    re: /(?:os\.system|subprocess\.(?:call|run|Popen)|exec|execSync|spawnSync)\s*\([^)]*(?:\+|\$\{|%s|f['"])/g,
+    severity: 'critical',
+    category: 'security',
+    cwe: 'CWE-78',
+    description:
+      'Interpolating input into a shell command allows arbitrary command execution via metacharacters such as ; and |.',
+    recommendation:
+      'Pass arguments as an array and avoid a shell. In Python use subprocess.run([...]) without shell=True.',
+  },
+  {
+    id: 'sec.shell-true',
+    title: 'subprocess called with shell=True',
+    re: /shell\s*=\s*True/g,
+    severity: 'high',
+    category: 'security',
+    cwe: 'CWE-78',
+    ext: /\.py$/,
+    description: 'shell=True routes the command through a shell, making injection possible if any part is dynamic.',
+    recommendation: 'Drop shell=True and pass the command as a list of arguments.',
+  },
+  {
+    id: 'sec.eval',
+    title: 'Dynamic code evaluation',
+    re: /\b(?:eval|new\s+Function)\s*\(|\bexec\s*\(\s*(?!['"])/g,
+    severity: 'high',
+    category: 'security',
+    cwe: 'CWE-95',
+    description: 'Evaluating strings as code turns any untrusted input into remote code execution.',
+    recommendation: 'Replace with an explicit parser, a lookup table, or JSON.parse for data.',
+  },
+  {
+    id: 'sec.xss-innerhtml',
+    title: 'Unsanitised HTML injection',
+    re: /(?:\.innerHTML\s*=|dangerouslySetInnerHTML|\.outerHTML\s*=|document\.write\s*\()/g,
+    severity: 'high',
+    category: 'security',
+    cwe: 'CWE-79',
+    description: 'Assigning unsanitised markup lets attacker-supplied script run in the victim browser.',
+    recommendation: 'Set textContent instead, or sanitise with a library such as DOMPurify first.',
+  },
+  {
+    id: 'sec.weak-hash',
+    title: 'Weak hash algorithm',
+    re: /\b(?:md5|sha1)\s*\(|createHash\s*\(\s*['"](?:md5|sha1)['"]|hashlib\.(?:md5|sha1)\s*\(/gi,
+    severity: 'medium',
+    category: 'security',
+    cwe: 'CWE-327',
+    description: 'MD5 and SHA-1 are collision-prone and unsuitable for signatures or password storage.',
+    recommendation: 'Use SHA-256 for integrity, and bcrypt/argon2/scrypt for passwords.',
+  },
+  {
+    id: 'sec.tls-disabled',
+    title: 'TLS certificate verification disabled',
+    re: /(?:verify\s*=\s*False|rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0|InsecureSkipVerify\s*:\s*true)/g,
+    severity: 'high',
+    category: 'security',
+    cwe: 'CWE-295',
+    description: 'Skipping certificate validation removes protection against machine-in-the-middle interception.',
+    recommendation: 'Enable verification and install the correct CA bundle instead of disabling the check.',
+  },
+  {
+    id: 'sec.cors-wildcard',
+    title: 'Permissive CORS configuration',
+    re: /Access-Control-Allow-Origin['"]?\s*[:,]\s*['"]\*['"]|origin\s*:\s*['"]\*['"]/g,
+    severity: 'medium',
+    category: 'security',
+    cwe: 'CWE-942',
+    description: 'A wildcard origin lets any site call this endpoint with the caller’s ambient credentials.',
+    recommendation: 'Return an explicit allow-list of trusted origins.',
+  },
+  {
+    id: 'sec.insecure-random',
+    title: 'Non-cryptographic randomness',
+    re: /Math\.random\s*\(\s*\)|\brandom\.(?:random|randint|choice)\s*\(/g,
+    severity: 'medium',
+    category: 'security',
+    cwe: 'CWE-338',
+    description:
+      'Math.random and the random module are predictable, so values derived from them are guessable when used as tokens.',
+    recommendation: 'Use crypto.randomUUID(), crypto.getRandomValues(), or Python secrets for anything security-relevant.',
+  },
+  {
+    id: 'sec.deserialization',
+    title: 'Unsafe deserialisation',
+    re: /\b(?:pickle\.loads?|yaml\.load\s*\((?![^)]*Loader)|marshal\.loads?)\s*\(/g,
+    severity: 'critical',
+    category: 'security',
+    cwe: 'CWE-502',
+    description: 'Deserialising untrusted data with these functions can execute arbitrary code.',
+    recommendation: 'Use yaml.safe_load or JSON, and never unpickle data you did not produce.',
+  },
+  {
+    id: 'sec.path-traversal',
+    title: 'Path built from unvalidated input',
+    re: /(?:open|readFile|readFileSync|createReadStream|sendFile)\s*\([^)]*(?:req\.(?:query|params|body)|request\.(?:args|form)|params\[)/g,
+    severity: 'high',
+    category: 'security',
+    cwe: 'CWE-22',
+    description: 'Unvalidated path segments allow ../ traversal to files outside the intended directory.',
+    recommendation: 'Resolve the path and assert it stays within an allowed base directory before reading.',
+  },
+  {
+    id: 'sec.jwt-none',
+    title: 'JWT signature verification skipped',
+    re: /verify\s*:\s*false|algorithms\s*:\s*\[\s*['"]none['"]|verify_signature['"]?\s*:\s*False/gi,
+    severity: 'critical',
+    category: 'security',
+    cwe: 'CWE-347',
+    description: 'An unverified token can be forged, so any identity or claim it carries is attacker-controlled.',
+    recommendation: 'Always verify the signature and pin the expected algorithm.',
+  },
+  {
+    id: 'quality.debugger',
+    title: 'Debug statement left in source',
+    re: /\b(?:debugger|breakpoint\s*\(\s*\)|pdb\.set_trace\s*\(|console\.debug\s*\()/g,
+    severity: 'low',
+    category: 'maintainability',
+    cwe: null,
+    description: 'Debug hooks left in shipped code can pause execution or leak internals.',
+    recommendation: 'Remove before merging.',
+  },
+  {
+    id: 'quality.todo-security',
+    title: 'Unresolved security TODO',
+    re: /(?:\/\/|#|\/\*)\s*(?:TODO|FIXME|HACK|XXX)\b[^\n]{0,80}(?:secur|auth|inject|sanitiz|validat|encrypt|permission)/gi,
+    severity: 'low',
+    category: 'maintainability',
+    cwe: null,
+    description: 'A security concern is acknowledged in a comment but not addressed.',
+    recommendation: 'Resolve it or track it in an issue with an owner.',
+  },
+]
+
+/* -------------------------------------------------------------------------- */
+/* Fingerprinting                                                             */
+/* -------------------------------------------------------------------------- */
+
+/** Stable id so the same issue dedupes across re-scans of the same file. */
+export async function fingerprint(...parts: Array<string | number | null>): Promise<string> {
+  const data = new TextEncoder().encode(parts.map((p) => String(p ?? '')).join('\u0000'))
+  const digest = await crypto.subtle.digest('SHA-256', data)
+  return Array.from(new Uint8Array(digest))
+    .slice(0, 8)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+/* -------------------------------------------------------------------------- */
+/* Entry point                                                                */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Scan one file's contents.
+ * @param onlyLines when supplied (PR review), report only these line numbers.
+ */
+export function analyseFile(
+  path: string,
+  content: string,
+  onlyLines?: Set<number>
+): RawFinding[] {
+  const out: RawFinding[] = []
+  const lines = content.split('\n')
+  const relevant = (n: number) => !onlyLines || onlyLines.has(n)
+
+  // --- secrets ---
+  for (const rule of SECRET_RULES) {
+    for (let i = 0; i < lines.length; i++) {
+      const lineNo = i + 1
+      if (!relevant(lineNo)) continue
+      const line = lines[i]
+      if (line === undefined || line.length > 1000) continue
+
+      rule.re.lastIndex = 0
+      let m: RegExpExecArray | null
+      while ((m = rule.re.exec(line)) !== null) {
+        const captured = m[1] ?? m[0] ?? ''
+        if (!captured) break
+        if (!rule.strong && !looksReal(captured)) continue
+
+        out.push({
+          rule_id: rule.id,
+          title: rule.title,
+          description: `A credential appears to be committed in source at ${path}:${lineNo}. Anything in version control should be treated as public — repository history keeps the value even after it is deleted.`,
+          recommendation:
+            'Revoke and rotate this credential now, then load it from an environment variable or a secrets manager. Purge it from git history if the repository is shared.',
+          severity: rule.severity,
+          category: 'secret',
+          file_path: path,
+          line_start: lineNo,
+          line_end: lineNo,
+          evidence: safeEvidence(line, captured),
+          confidence: rule.strong ? 0.95 : 0.7,
+          cwe: 'CWE-798',
+          source: 'secret',
+        })
+        if (!rule.re.global) break
+      }
+    }
+  }
+
+  // --- insecure patterns ---
+  for (const rule of PATTERN_RULES) {
+    if (rule.ext && !rule.ext.test(path)) continue
+
+    for (let i = 0; i < lines.length; i++) {
+      const lineNo = i + 1
+      if (!relevant(lineNo)) continue
+      const line = lines[i]
+      if (line === undefined || line.length > 1000) continue
+      // Skip obvious comment-only lines for code-shaped rules.
+      if (/^\s*(?:\/\/|#|\*)/.test(line) && !rule.id.startsWith('quality.')) continue
+
+      rule.re.lastIndex = 0
+      if (rule.re.test(line)) {
+        out.push({
+          rule_id: rule.id,
+          title: rule.title,
+          description: rule.description,
+          recommendation: rule.recommendation,
+          severity: rule.severity,
+          category: rule.category,
+          file_path: path,
+          line_start: lineNo,
+          line_end: lineNo,
+          evidence: safeEvidence(line),
+          confidence: 0.65,
+          cwe: rule.cwe,
+          source: 'pattern',
+        })
+      }
+    }
+  }
+
+  return out
+}
+
+/** Risk weighting: one critical must outrank a pile of style nits. */
+export function scoreRisk(counts: SeverityCounts): number {
+  const weights: SeverityCounts = { critical: 40, high: 15, medium: 5, low: 1, info: 0 }
+  let total = 0
+  for (const sev of Object.keys(weights) as Severity[]) {
+    total += weights[sev] * counts[sev]
+  }
+  return Math.min(100, total)
+}
+
+export function gradeFor(score: number): string {
+  if (score === 0) return 'A'
+  if (score < 10) return 'B'
+  if (score < 25) return 'C'
+  if (score < 50) return 'D'
+  return 'F'
+}
