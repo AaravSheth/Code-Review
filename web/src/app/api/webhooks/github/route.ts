@@ -26,8 +26,8 @@ export const maxDuration = 60
 export const dynamic = 'force-dynamic'
 
 import { deriveWebhookSecret, resolveSiteUrl, verifySignature } from '@/lib/webhook'
+import { evaluateGate, type CheckConclusion } from '@/lib/gate'
 
-type CheckConclusion = 'success' | 'failure' | 'neutral' | 'action_required'
 
 /** Post a Check Run so branch protection can gate on the result. */
 async function postCheck(
@@ -111,6 +111,9 @@ export async function POST(request: Request) {
   /* ---- work out what to review ---- */
   let prNumber: number | null = null
   let headSha: string | null = null
+  /** Branch or sha to review, for push events. */
+  let reviewRef: string | null = null
+  let branchName: string | null = null
 
   if (event === 'pull_request') {
     const action = String(payload.action ?? '')
@@ -128,6 +131,16 @@ export async function POST(request: Request) {
     if (!headSha || /^0+$/.test(headSha)) {
       return NextResponse.json({ ok: true, skipped: 'no head sha' })
     }
+
+    // Review the commit that was actually pushed. Scanning the default branch
+    // instead would report on code the push did not contain.
+    reviewRef = headSha
+
+    const gitRef = typeof payload.ref === 'string' ? payload.ref : ''
+    if (gitRef.startsWith('refs/tags/')) {
+      return NextResponse.json({ ok: true, skipped: 'tag push' })
+    }
+    branchName = gitRef.replace(/^refs\/heads\//, '') || null
   } else {
     return NextResponse.json({ ok: true, skipped: `unhandled event ${event}` })
   }
@@ -254,6 +267,7 @@ export async function POST(request: Request) {
       repositoryUrl: repoFullName,
       prNumber,
       githubToken: profile.github_token,
+      ref: reviewRef,
     })
 
     if (scan && result.findings.length > 0) {
@@ -296,8 +310,10 @@ export async function POST(request: Request) {
           grade: result.grade,
           ai_summary: result.ai_summary,
           ai_provider: result.ai_provider,
-          pr_title: result.pr_title,
-          head_sha: result.head_sha ?? headSha,
+          // For a push there is no PR title, so record the branch instead —
+          // otherwise the dashboard cannot tell which push a scan came from.
+          pr_title: result.pr_title ?? (branchName ? `push to ${branchName}` : null),
+          head_sha: headSha ?? result.head_sha,
           completed_at: new Date().toISOString(),
         })
         .eq('id', scan.id)
@@ -306,8 +322,11 @@ export async function POST(request: Request) {
     await admin.rpc('increment_scan_count', { p_user_id: profile.user_id })
 
     /* ---- report back to GitHub ---- */
-    const blocking = result.counts.critical + result.counts.high
-    const conclusion: CheckConclusion = blocking > 0 ? 'failure' : 'success'
+    const gate = evaluateGate({
+      counts: result.counts,
+      grade: result.grade,
+      filesAnalysed: result.files_analysed,
+    })
 
     const lines = [
       `**Grade ${result.grade}** · risk ${result.risk_score}/100 · ${result.files_analysed} files analysed`,
@@ -343,10 +362,8 @@ export async function POST(request: Request) {
         profile.github_token,
         repoFullName,
         headSha,
-        conclusion,
-        blocking > 0
-          ? `${blocking} blocking finding${blocking === 1 ? '' : 's'} (grade ${result.grade})`
-          : `No blocking findings (grade ${result.grade})`,
+        gate.conclusion,
+        gate.title,
         lines.join('\n'),
         detailsUrl
       )
@@ -357,7 +374,9 @@ export async function POST(request: Request) {
       scan_id: scan?.id ?? null,
       grade: result.grade,
       counts: result.counts,
-      conclusion,
+      files_analysed: result.files_analysed,
+      blocking: gate.blocking,
+      conclusion: gate.conclusion,
     })
   } catch (err) {
     const message = (err as Error).message

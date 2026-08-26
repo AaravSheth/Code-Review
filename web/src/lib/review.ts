@@ -95,6 +95,15 @@ export async function runReview(opts: {
   repositoryUrl: string
   prNumber?: number | null
   githubToken?: string | null
+  /**
+   * Branch or commit to review, for a whole-repository scan. Defaults to the
+   * repository's default branch.
+   *
+   * The webhook must pass this: a push to a feature branch would otherwise be
+   * reported against the default branch, so the pushed code was never actually
+   * reviewed and the scan came back misleadingly clean.
+   */
+  ref?: string | null
 }): Promise<ReviewOutcome> {
   const started = Date.now()
   const notes: string[] = []
@@ -147,9 +156,12 @@ export async function runReview(opts: {
     /* -------------------------------------------------------------------- */
     /* Whole-repository review: highest-risk files first                     */
     /* -------------------------------------------------------------------- */
-    const all = await listRepoFiles(ref, meta.default_branch, token)
+    const branch = opts.ref || meta.default_branch
+    headSha = branch
+
+    const all = await listRepoFiles(ref, branch, token)
     if (all.length === 0) {
-      notes.push('No reviewable source files were found on the default branch.')
+      notes.push(`No reviewable source files were found on ${branch}.`)
     }
     const candidates = all
       .sort((a, b) => riskRank(b.path) - riskRank(a.path))
@@ -162,7 +174,7 @@ export async function runReview(opts: {
     }
 
     const fetched = await pool(candidates, CONCURRENCY, async (f) => {
-      const content = await getFileContent(ref, f.path, meta.default_branch, token)
+      const content = await getFileContent(ref, f.path, branch, token)
       return content ? { path: f.path, content } : null
     })
     collected = fetched.filter((x): x is Collected => x !== null)
