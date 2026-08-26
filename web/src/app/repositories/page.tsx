@@ -69,6 +69,43 @@ export default function RepositoriesPage() {
   const [busy, setBusy] = useState<string | null>(null)
   const [search, setSearch] = useState('')
 
+  // Webhook state per repo: undefined = not yet known.
+  const [autoState, setAutoState] = useState<Record<string, boolean>>({})
+  const [hookBusy, setHookBusy] = useState<string | null>(null)
+
+  const toggleAuto = async (fullName: string) => {
+    setHookBusy(fullName)
+    const currentlyOn = autoState[fullName] === true
+    try {
+      const res = await fetch('/api/github/webhook', {
+        method: currentlyOn ? 'DELETE' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repo: fullName }),
+      })
+      const data = await res.json().catch(() => ({}))
+
+      if (!res.ok) {
+        toast.push({
+          tone: 'error',
+          title: data.error ?? 'Could not change automatic review',
+          message: data.message,
+        })
+        return
+      }
+
+      setAutoState((prev) => ({ ...prev, [fullName]: data.enabled === true }))
+      toast.push({
+        tone: 'ok',
+        title: data.enabled ? 'Automatic review enabled' : 'Automatic review disabled',
+        message: data.enabled
+          ? 'Every push and pull request will now be reviewed, and a GitHub check is posted.'
+          : undefined,
+      })
+    } finally {
+      setHookBusy(null)
+    }
+  }
+
   const load = useCallback(async () => {
     const [sRes, rRes] = await Promise.all([
       fetch('/api/scans?limit=100'),
@@ -79,10 +116,29 @@ export default function RepositoriesPage() {
 
     const rData = await rRes.json().catch(() => ({}))
     if (rRes.ok) {
-      setRepos(rData.repos ?? [])
+      const list: GhRepo[] = rData.repos ?? []
+      setRepos(list)
       setGhNote(rData.note ?? null)
       setTokenKind(rData.token_kind ?? null)
       setGhError(null)
+
+      /*
+       * Resolve webhook state for the first page of repositories only. Each
+       * check is a GitHub API call, so querying every repo would burn the rate
+       * limit on a page load.
+       */
+      list.slice(0, 12).forEach(async (repo) => {
+        try {
+          const res = await fetch(
+            `/api/github/webhook?repo=${encodeURIComponent(repo.full_name)}`
+          )
+          if (!res.ok) return
+          const d = await res.json()
+          setAutoState((prev) => ({ ...prev, [repo.full_name]: d.enabled === true }))
+        } catch {
+          /* leave unknown */
+        }
+      })
     } else {
       setRepos([])
       setGhError({ title: rData.error ?? 'Could not load repositories', detail: rData.message })
@@ -306,6 +362,29 @@ export default function RepositoriesPage() {
                         </Button>
                       </Link>
                     )}
+                  </div>
+
+                  {/* Automatic review on every push and pull request. */}
+                  <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-line bg-canvas px-3 py-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-ink">Auto-review on push &amp; PR</p>
+                      <p className="text-2xs text-ink-faint">
+                        {autoState[repo.full_name] === undefined
+                          ? 'Checking…'
+                          : autoState[repo.full_name]
+                            ? 'Enabled — every push and pull request is reviewed'
+                            : 'Off'}
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant={autoState[repo.full_name] ? 'danger' : 'secondary'}
+                      loading={hookBusy === repo.full_name}
+                      disabled={hookBusy !== null}
+                      onClick={() => toggleAuto(repo.full_name)}
+                    >
+                      {autoState[repo.full_name] ? 'Disable' : 'Enable'}
+                    </Button>
                   </div>
                 </Card>
               )

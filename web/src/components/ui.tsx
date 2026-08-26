@@ -408,6 +408,91 @@ export function Skeleton({ className }: { className?: string }) {
 }
 
 /* ========================================================================== */
+/* CodeBlock — copyable command snippet                                        */
+/* ========================================================================== */
+
+/**
+ * Shell snippet with a copy button.
+ *
+ * Commands were previously plain <pre>, so users hand-retyped them and hit
+ * avoidable errors. `navigator.clipboard` needs a secure context, so there is a
+ * textarea fallback for plain HTTP or older browsers.
+ */
+export function CodeBlock({
+  code,
+  label,
+  className,
+}: {
+  code: string
+  label?: string
+  className?: string
+}) {
+  const [copied, setCopied] = useState(false)
+
+  const copy = async () => {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(code)
+      } else {
+        const ta = document.createElement('textarea')
+        ta.value = code
+        ta.style.position = 'fixed'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.select()
+        document.execCommand('copy')
+        document.body.removeChild(ta)
+      }
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch {
+      setCopied(false)
+    }
+  }
+
+  return (
+    <div className={cx('group relative', className)}>
+      {label && (
+        <p className="mb-1.5 text-2xs font-semibold uppercase tracking-wide text-ink-faint">
+          {label}
+        </p>
+      )}
+      <pre className="overflow-x-auto rounded-lg border border-line bg-canvas p-3 pr-12 font-mono text-xs leading-relaxed text-ink-dim">
+        {code}
+      </pre>
+      <button
+        onClick={copy}
+        aria-label={copied ? 'Copied' : 'Copy to clipboard'}
+        className={cx(
+          'absolute right-2 flex h-7 items-center gap-1.5 rounded-md border px-2 text-2xs font-medium transition-colors',
+          label ? 'top-7' : 'top-2',
+          copied
+            ? 'border-ok/40 bg-ok/10 text-ok'
+            : 'border-line bg-elevated text-ink-faint hover:border-line-strong hover:text-ink'
+        )}
+      >
+        {copied ? (
+          <>
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
+              <path d="M20 6 9 17l-5-5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            Copied
+          </>
+        ) : (
+          <>
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <rect x="9" y="9" width="11" height="11" rx="2" />
+              <path d="M5 15V5a2 2 0 0 1 2-2h8" strokeLinecap="round" />
+            </svg>
+            Copy
+          </>
+        )}
+      </button>
+    </div>
+  )
+}
+
+/* ========================================================================== */
 /* Toasts — replaces alert() so failures explain themselves in-place            */
 /* ========================================================================== */
 

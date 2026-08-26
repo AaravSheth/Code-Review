@@ -7,6 +7,7 @@ import {
   Button,
   Card,
   CardHeader,
+  CodeBlock,
   Field,
   Input,
   Skeleton,
@@ -297,29 +298,28 @@ export default function SettingsPage() {
               title="Command line"
               subtitle="Runs reviews through this server, so you need no AI key of your own."
             />
-            <div className="space-y-4 p-5">
-              <div>
-                <p className="text-xs font-semibold text-ink">1. Install</p>
-                <pre className="mt-1.5 overflow-x-auto rounded-lg border border-line bg-canvas p-3 font-mono text-xs text-ink-dim">
-{`pip install "git+https://github.com/Ravi-H-Bhatt/Code-Review.git"`}
-                </pre>
-                <p className="mt-1 text-2xs text-ink-faint">
-                  One command — no need to clone the repository.
-                </p>
-              </div>
+            <div className="space-y-5 p-5">
+              <CodeBlock
+                label="1. Install"
+                code={`python3 -m pip install --user "git+https://github.com/Ravi-H-Bhatt/Code-Review.git"`}
+              />
+              <p className="-mt-3 text-2xs text-ink-faint text-pretty">
+                No clone needed. Use <span className="font-mono">python3 -m pip</span> rather than{' '}
+                <span className="font-mono">pip</span> — on macOS a bare{' '}
+                <span className="font-mono">pip</span> usually is not on PATH and fails with
+                &ldquo;command not found&rdquo;. If{' '}
+                <span className="font-mono">codesentry</span> is not found afterwards, add the user
+                bin directory to your PATH:
+              </p>
+              <CodeBlock code={`export PATH="$(python3 -m site --user-base)/bin:$PATH"`} />
 
               <div>
-                <p className="text-xs font-semibold text-ink">2. Connect this account</p>
-                <pre className="mt-1.5 overflow-x-auto rounded-lg border border-line bg-canvas p-3 font-mono text-xs text-ink-dim">
-{`codesentry login`}
-                </pre>
-                <p className="mt-1 text-2xs text-ink-faint">
-                  It will ask for the token below.
-                </p>
-                <div className="mt-2 flex gap-2">
+                <CodeBlock label="2. Connect this account" code={`codesentry login`} />
+                <div className="mt-2 flex flex-wrap items-center gap-2">
                   <Button size="sm" variant="secondary" onClick={copyCliToken} loading={copying}>
                     {copied ? 'Copied' : 'Copy CLI token'}
                   </Button>
+                  <span className="text-2xs text-ink-faint">Paste this when prompted.</span>
                 </div>
                 <p className="mt-2 text-2xs text-medium text-pretty">
                   This token grants access to your account. Treat it like a password, and run{' '}
@@ -327,13 +327,23 @@ export default function SettingsPage() {
                 </p>
               </div>
 
-              <div>
-                <p className="text-xs font-semibold text-ink">3. Review</p>
-                <pre className="mt-1.5 overflow-x-auto rounded-lg border border-line bg-canvas p-3 font-mono text-xs text-ink-dim">
-{`codesentry remote owner/repo
+              <CodeBlock
+                label="3. Review"
+                code={`codesentry remote owner/repo
 codesentry remote owner/repo --pr 42
 codesentry remote owner/repo -f markdown -o report.md`}
-                </pre>
+              />
+
+              <div>
+                <CodeBlock
+                  label="4. Block risky pushes (optional)"
+                  code={`cd /path/to/your/repo
+codesentry install-hooks --fail-on high`}
+                />
+                <p className="mt-1.5 text-2xs text-ink-faint text-pretty">
+                  Installs pre-commit and pre-push hooks so a commit or push carrying a
+                  high-severity finding is refused before it leaves your machine.
+                </p>
               </div>
 
               <p className="text-xs text-ink-faint text-pretty">
