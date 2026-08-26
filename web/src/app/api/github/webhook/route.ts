@@ -9,15 +9,16 @@
 import { NextResponse } from 'next/server'
 import { audit, requireUser } from '@/lib/auth'
 import { GitHubError, parseRepoUrl } from '@/lib/github'
+import {
+  deriveWebhookSecret,
+  resolveSiteUrl,
+  webhookEndpoint,
+  webhooksAvailable,
+} from '@/lib/webhook'
 
 export const dynamic = 'force-dynamic'
 
 type Hook = { id: number; config?: { url?: string }; active?: boolean; events?: string[] }
-
-function hookUrl(): string | null {
-  const site = process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/+$/, '')
-  return site ? `${site}/api/webhooks/github` : null
-}
 
 function ghHeaders(token: string) {
   return {
@@ -71,16 +72,18 @@ async function resolve(request: Request) {
 export async function GET(request: Request) {
   const r = await resolve(request)
   if ('error' in r) return r.error
-  const { token, slug } = r
+  const { auth, token, slug } = r
 
-  const target = hookUrl()
-  if (!target) {
+  const site = resolveSiteUrl(request)
+  if (!site) {
     return NextResponse.json({
       enabled: false,
       configurable: false,
-      message: 'Set NEXT_PUBLIC_SITE_URL on the server before enabling webhooks.',
+      message: 'Could not determine this deployment’s public URL.',
     })
   }
+
+  const target = webhookEndpoint(site, auth.userId)
 
   const res = await fetch(`https://api.github.com/repos/${slug}/hooks`, {
     headers: ghHeaders(token),
@@ -100,11 +103,13 @@ export async function GET(request: Request) {
   }
 
   const hooks = (await res.json()) as Hook[]
-  const mine = hooks.find((h) => h.config?.url === target)
+  // Match on the path, so a hook created before the account discriminator was
+  // added to the query string is still recognised as ours.
+  const mine = hooks.find((h) => (h.config?.url ?? '').startsWith(`${site}/api/webhooks/github`))
 
   return NextResponse.json({
     enabled: !!mine,
-    configurable: true,
+    configurable: webhooksAvailable(),
     hook_id: mine?.id ?? null,
     events: mine?.events ?? null,
     webhook_url: target,
@@ -117,19 +122,24 @@ export async function POST(request: Request) {
   if ('error' in r) return r.error
   const { auth, token, slug } = r
 
-  const secret = process.env.GITHUB_WEBHOOK_SECRET
-  const target = hookUrl()
+  // Derived per user from a server-side key that always exists — no manual
+  // GITHUB_WEBHOOK_SECRET needed, and no shared global secret.
+  const secret = await deriveWebhookSecret(auth.userId)
+  const site = resolveSiteUrl(request)
 
-  if (!secret || !target) {
+  if (!secret || !site) {
     return NextResponse.json(
       {
-        error: 'Webhooks are not configured on the server',
-        message:
-          'Set GITHUB_WEBHOOK_SECRET and NEXT_PUBLIC_SITE_URL in the deployment environment, then redeploy.',
+        error: 'Automatic review is unavailable on this deployment',
+        message: !secret
+          ? 'The server has no SUPABASE_SERVICE_ROLE_KEY, which is required to sign webhook deliveries.'
+          : 'Could not determine this deployment’s public URL. Set NEXT_PUBLIC_SITE_URL.',
       },
       { status: 503 }
     )
   }
+
+  const target = webhookEndpoint(site, auth.userId)
 
   // Idempotent: re-enabling should not create duplicate hooks.
   const existing = await fetch(`https://api.github.com/repos/${slug}/hooks`, {
@@ -138,7 +148,9 @@ export async function POST(request: Request) {
   })
   if (existing.ok) {
     const hooks = (await existing.json()) as Hook[]
-    const mine = hooks.find((h) => h.config?.url === target)
+    const mine = hooks.find((h) =>
+      (h.config?.url ?? '').startsWith(`${site}/api/webhooks/github`)
+    )
     if (mine) {
       return NextResponse.json({ enabled: true, hook_id: mine.id, already: true })
     }
@@ -186,8 +198,8 @@ export async function DELETE(request: Request) {
   if ('error' in r) return r.error
   const { auth, token, slug } = r
 
-  const target = hookUrl()
-  if (!target) return NextResponse.json({ enabled: false })
+  const site = resolveSiteUrl(request)
+  if (!site) return NextResponse.json({ enabled: false })
 
   const listed = await fetch(`https://api.github.com/repos/${slug}/hooks`, {
     headers: ghHeaders(token),
@@ -196,7 +208,9 @@ export async function DELETE(request: Request) {
   if (!listed.ok) return NextResponse.json({ error: 'Could not list hooks' }, { status: 502 })
 
   const hooks = (await listed.json()) as Hook[]
-  const mine = hooks.find((h) => h.config?.url === target)
+  const mine = hooks.find((h) =>
+    (h.config?.url ?? '').startsWith(`${site}/api/webhooks/github`)
+  )
   if (!mine) return NextResponse.json({ enabled: false })
 
   const del = await fetch(`https://api.github.com/repos/${slug}/hooks/${mine.id}`, {

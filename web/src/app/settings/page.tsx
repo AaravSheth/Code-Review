@@ -323,7 +323,12 @@ codesentry --version`}
                   <span className="font-mono">~/.bash_profile</span>. If you would rather not edit
                   your shell profile, this always works instead:
                 </p>
-                <CodeBlock code={`python3 -m codesentry.cli --version`} className="mt-2" />
+                <CodeBlock
+                  code={`python3 -m codesentry.cli --version
+python3 -m codesentry.cli login
+python3 -m codesentry.cli remote owner/repo`}
+                  className="mt-2"
+                />
               </div>
 
               <div>
@@ -332,11 +337,25 @@ codesentry --version`}
                   <Button size="sm" variant="secondary" onClick={copyCliToken} loading={copying}>
                     {copied ? 'Copied' : 'Copy CLI token'}
                   </Button>
-                  <span className="text-2xs text-ink-faint">Paste this when prompted.</span>
+                  <span className="text-2xs text-ink-faint">
+                    Paste at the prompt. Nothing appears while pasting — that is intentional; a
+                    character count confirms it registered.
+                  </span>
                 </div>
+                <p className="mt-2 text-2xs text-ink-faint text-pretty">
+                  Scripting it instead? Both of these avoid the prompt:
+                </p>
+                <CodeBlock
+                  className="mt-1.5"
+                  code={`codesentry login --token "PASTE_TOKEN_HERE"
+echo "$CODESENTRY_TOKEN" | codesentry login`}
+                />
                 <p className="mt-2 text-2xs text-medium text-pretty">
-                  This token grants access to your account. Treat it like a password, and run{' '}
+                  This token grants access to your account — treat it like a password. Prefer the
+                  piped form in CI so it does not land in shell history, and run{' '}
                   <span className="font-mono">codesentry logout</span> on machines you no longer use.
+                  Tokens expire with your browser session; copy a fresh one if login reports it as
+                  expired.
                 </p>
               </div>
 

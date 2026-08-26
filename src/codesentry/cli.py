@@ -48,8 +48,11 @@ from codesentry.remote import (
     RemoteError,
     clear_credentials,
     load_credentials,
+    looks_like_jwt,
+    normalise_token,
     review_remote,
     save_credentials,
+    verify,
 )
 from codesentry.review.engine import ScanEngine, default_analyzers
 from codesentry.review.renderer import (
@@ -96,35 +99,91 @@ def login(
     if not token:
         console.print(
             "\n[bold]Connect the CLI[/bold]\n\n"
-            f"1. Open [cyan]{api_url}/settings[/cyan]\n"
-            "2. Under [bold]Command line[/bold], click [bold]Copy CLI token[/bold]\n"
-            "3. Paste it below\n"
+            f"  1. Open [cyan]{api_url}/settings[/cyan]\n"
+            "  2. Under [bold]Command line[/bold], click [bold]Copy CLI token[/bold]\n"
+            "  3. Paste it below and press Enter\n\n"
+            "[dim]Nothing will appear on screen while you paste — the token is "
+            "hidden on purpose. Paste once, press Enter, and the character count "
+            "will be shown to confirm it registered.[/dim]\n"
         )
-        token = typer.prompt("Token", hide_input=True).strip()
+        try:
+            if sys.stdin.isatty():
+                # Interactive: hide the credential so it does not land on screen
+                # or in scrollback.
+                token = typer.prompt("Token", hide_input=True)
+            else:
+                # Piped, e.g. `echo "$TOKEN" | codesentry login` in CI. A hidden
+                # prompt reads from the tty and would hang here, so read stdin.
+                console.print("[dim]Reading token from stdin…[/dim]")
+                token = sys.stdin.readline()
+        except (KeyboardInterrupt, EOFError):
+            err_console.print("\n[yellow]Cancelled.[/yellow]")
+            raise typer.Exit(1) from None
+
+        # Hidden input shows nothing while pasting, which reads as "it hung".
+        # Confirm the length so the user knows the paste registered, without
+        # echoing the credential itself.
+        console.print(f"[dim]Received {len(normalise_token(token or ''))} characters.[/dim]")
+
+    token = normalise_token(token or "")
 
     if not token:
         err_console.print("[red]No token provided.[/red]")
+        raise typer.Exit(2)
+
+    if not looks_like_jwt(token):
+        err_console.print(
+            "[red]That does not look like a CodeSentinel token.[/red]\n"
+            "Expected three dot-separated segments, e.g. [dim]eyJhbGci….eyJzdWIi….sig[/dim]\n"
+            "Copy it again with the [bold]Copy CLI token[/bold] button in Settings -> Command line."
+        )
         raise typer.Exit(2)
 
     creds = Credentials(
         api_url=api_url.rstrip("/"), access_token=token, refresh_token=None, email=None
     )
 
-    # Prove the token works before writing it, so a bad paste fails here.
+    # Fast verification: one auth lookup, no scan, no quota cost.
     try:
-        with console.status("Verifying…"):
-            review_remote(creds, "octocat/Hello-World")
+        with console.status("Verifying token…"):
+            info = verify(creds)
     except RemoteError as exc:
-        message = str(exc)
-        # A quota or approval error still proves the token authenticated.
-        if "quota" in message.lower() or "approved" in message.lower() or "suspended" in message.lower():
-            console.print(f"[yellow]{message}[/yellow]")
-        else:
-            err_console.print(f"[red]{message}[/red]")
-            raise typer.Exit(2) from None
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(2) from None
 
+    creds = Credentials(
+        api_url=creds.api_url,
+        access_token=token,
+        refresh_token=None,
+        email=info.get("email"),
+    )
     path = save_credentials(creds)
-    console.print(f"[green]Connected.[/green] Credentials saved to [dim]{path}[/dim]")
+
+    console.print(f"\n[green]Connected as {info.get('email')}[/green]")
+    console.print(f"[dim]Credentials saved to {path}[/dim]\n")
+
+    if not info.get("approved"):
+        console.print(
+            f"[yellow]Account status: {info.get('status')}.[/yellow] "
+            "An administrator must approve it before scans will run."
+        )
+        raise typer.Exit(0)
+
+    quota = (
+        "unlimited (administrator)"
+        if info.get("unlimited")
+        else f"{info.get('quota_remaining')} of {info.get('quota_total')} remaining today"
+    )
+    console.print(f"Role   : {info.get('role')}")
+    console.print(f"Quota  : {quota}")
+    console.print(
+        "GitHub : "
+        + (
+            f"connected as {info.get('github_username')}"
+            if info.get("github_connected")
+            else "[yellow]not connected — private repositories will not be reachable[/yellow]"
+        )
+    )
     console.print("\nNow run: [cyan]codesentry remote owner/repo[/cyan]")
 
 
@@ -138,16 +197,50 @@ def logout() -> None:
 
 
 @app.command()
-def whoami() -> None:
-    """Show the connection this machine is using."""
+def whoami(
+    offline: Annotated[
+        bool, typer.Option("--offline", help="Show stored values without contacting the server.")
+    ] = False,
+) -> None:
+    """Show the connection this machine is using, and check it still works."""
     creds = load_credentials()
     if not creds:
         console.print("[dim]Not connected. Run `codesentry login`.[/dim]")
         raise typer.Exit(1)
+
     console.print(f"Server : [cyan]{creds.api_url}[/cyan]")
     console.print(f"Token  : [dim]{creds.masked}[/dim]")
-    if creds.email:
-        console.print(f"Account: {creds.email}")
+
+    if offline:
+        if creds.email:
+            console.print(f"Account: {creds.email}")
+        raise typer.Exit(0)
+
+    try:
+        with console.status("Checking…"):
+            info = verify(creds)
+    except RemoteError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+
+    console.print(f"Account: {info.get('email')} ({info.get('role')})")
+    console.print(f"Status : {info.get('status')}")
+    console.print(
+        "Quota  : "
+        + (
+            "unlimited (administrator)"
+            if info.get("unlimited")
+            else f"{info.get('quota_remaining')} of {info.get('quota_total')} remaining today"
+        )
+    )
+    console.print(
+        "GitHub : "
+        + (
+            f"connected as {info.get('github_username')}"
+            if info.get("github_connected")
+            else "not connected"
+        )
+    )
 
 
 @app.command()
@@ -1128,13 +1221,26 @@ def rule_rank(rule: object) -> int:
     return severity.rank if severity is not None else 0
 
 
+def _command_names() -> frozenset[str]:
+    """Every registered subcommand name, read from Typer itself.
+
+    This was previously a hand-written set, which silently went stale: adding
+    `login` without updating the list made `codesentry login --token X` parse as
+    plain English and get routed to `ask`. Deriving it from the registry means a
+    new command can never be misrouted again.
+    """
+    names: set[str] = set()
+    for command in app.registered_commands:
+        if command.name:
+            names.add(command.name)
+        elif command.callback is not None:
+            # Typer converts function_name to command-name.
+            names.add(command.callback.__name__.replace("_", "-"))
+    return frozenset(names)
+
+
 #: Every real subcommand. Used to decide whether argv is a command or a sentence.
-_COMMANDS = frozenset(
-    {
-        "scan", "ask", "check", "review-pr", "serve", "mcp", "rules",
-        "llm-check", "install-hooks", "uninstall-hooks",
-    }
-)
+_COMMANDS = _command_names()
 
 
 def _looks_like_a_sentence(argv: list[str]) -> bool:

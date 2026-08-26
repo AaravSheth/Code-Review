@@ -137,6 +137,65 @@ def login_with_password(api_url: str, supabase_url: str, anon_key: str, email: s
     )
 
 
+def normalise_token(raw: str) -> str:
+    """Clean up a pasted token.
+
+    Terminals and clipboards add noise: surrounding quotes, a trailing newline,
+    a stray `Bearer ` prefix copied from documentation, and — because some
+    terminals soft-wrap long values — embedded whitespace. A JWT never contains
+    whitespace, so stripping it is safe and prevents a confusing auth failure.
+    """
+    token = raw.strip()
+    token = token.strip('\'"')
+    if token.lower().startswith("bearer "):
+        token = token[7:]
+    # Remove any internal whitespace introduced by wrapping.
+    token = "".join(token.split())
+    return token
+
+
+def looks_like_jwt(token: str) -> bool:
+    """Three non-empty base64url segments separated by dots."""
+    parts = token.split(".")
+    if len(parts) != 3:
+        return False
+    return all(p and all(c.isalnum() or c in "-_" for c in p) for p in parts)
+
+
+def verify(creds: Credentials) -> dict[str, Any]:
+    """Check a token and return account details. Fast: no scan, no quota cost."""
+    try:
+        with httpx.Client(timeout=httpx.Timeout(connect=10.0, read=25.0, write=15.0, pool=10.0)) as client:
+            response = client.get(
+                f"{creds.api_url}/api/cli/whoami",
+                headers={"Authorization": f"Bearer {creds.access_token}"},
+            )
+    except httpx.HTTPError as exc:
+        raise RemoteError(
+            f"Could not reach {creds.api_url} ({type(exc).__name__}). "
+            "Check the URL with --api-url and your network connection."
+        ) from exc
+
+    if response.status_code == 404:
+        raise RemoteError(
+            f"{creds.api_url} has no /api/cli/whoami endpoint. "
+            "The server is running an older build — redeploy it, or pass "
+            "--api-url pointing at the current deployment."
+        )
+    if response.status_code == 401:
+        raise RemoteError(
+            _message(response)
+            or "That token was rejected. Copy a fresh one from Settings -> Command line."
+        )
+    if response.status_code >= 400:
+        raise RemoteError(_message(response) or f"Server returned {response.status_code}.")
+
+    data = response.json()
+    if not isinstance(data, dict):
+        raise RemoteError("Unexpected response from the server.")
+    return data
+
+
 def review_remote(
     creds: Credentials, repository: str, pr_number: int | None = None
 ) -> dict[str, Any]:

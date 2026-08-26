@@ -25,33 +25,7 @@ import { runReview } from '@/lib/review'
 export const maxDuration = 60
 export const dynamic = 'force-dynamic'
 
-/** Timing-safe hex compare. Avoids leaking the secret through response timing. */
-function safeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false
-  let diff = 0
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
-  return diff === 0
-}
-
-async function verifySignature(secret: string, body: string, header: string | null) {
-  if (!header?.startsWith('sha256=')) return false
-
-  const key = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  )
-  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(body))
-  const expected =
-    'sha256=' +
-    Array.from(new Uint8Array(mac))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('')
-
-  return safeEqual(expected, header)
-}
+import { deriveWebhookSecret, resolveSiteUrl, verifySignature } from '@/lib/webhook'
 
 type CheckConclusion = 'success' | 'failure' | 'neutral' | 'action_required'
 
@@ -90,17 +64,32 @@ async function postCheck(
 }
 
 export async function POST(request: Request) {
-  const secret = process.env.GITHUB_WEBHOOK_SECRET
+  const raw = await request.text()
+  const signature = request.headers.get('x-hub-signature-256')
+
+  /*
+   * The hook URL carries ?u=<user_id> so the per-user secret can be recomputed.
+   * That id is untrusted at this point — it only selects which secret to check
+   * against. Authenticity comes entirely from the signature verifying below, so
+   * a forged id simply fails to verify.
+   */
+  const claimedUser = new URL(request.url).searchParams.get('u')
+
+  const secret = claimedUser
+    ? await deriveWebhookSecret(claimedUser)
+    : process.env.GITHUB_WEBHOOK_SECRET || null
+
   if (!secret) {
     return NextResponse.json(
-      { error: 'Webhooks are not configured', message: 'Set GITHUB_WEBHOOK_SECRET.' },
+      {
+        error: 'Webhook signing is unavailable',
+        message: 'The server cannot derive a signing secret.',
+      },
       { status: 503 }
     )
   }
 
-  const raw = await request.text()
-
-  if (!(await verifySignature(secret, raw, request.headers.get('x-hub-signature-256')))) {
+  if (!(await verifySignature(secret, raw, signature))) {
     return NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
   }
 
@@ -161,19 +150,34 @@ export async function POST(request: Request) {
 
   const ownerLogin = repository?.owner?.login ?? repoFullName.split('/')[0] ?? ''
 
-  // Prefer the account whose GitHub login matches the repository owner; fall
-  // back to whoever has already scanned this repository.
   let profile: { user_id: string; github_token: string | null; status: string } | null = null
 
-  const { data: byLogin } = await admin
-    .from('profiles')
-    .select('user_id, github_token, status')
-    .eq('github_username', ownerLogin)
-    .eq('status', 'approved')
-    .limit(1)
-    .maybeSingle()
+  /*
+   * The signature already verified against this user's derived secret, so the
+   * id is now proven, not merely claimed. That makes it the most reliable owner
+   * signal available — better than matching a GitHub login, which can change.
+   */
+  if (claimedUser) {
+    const { data: byId } = await admin
+      .from('profiles')
+      .select('user_id, github_token, status')
+      .eq('user_id', claimedUser)
+      .eq('status', 'approved')
+      .maybeSingle()
+    profile = byId ?? null
+  }
 
-  profile = byLogin ?? null
+  // Legacy hooks without ?u= fall back to matching the repository owner's login.
+  if (!profile) {
+    const { data: byLogin } = await admin
+      .from('profiles')
+      .select('user_id, github_token, status')
+      .eq('github_username', ownerLogin)
+      .eq('status', 'approved')
+      .limit(1)
+      .maybeSingle()
+    profile = byLogin ?? null
+  }
 
   if (!profile) {
     /*
@@ -242,7 +246,7 @@ export async function POST(request: Request) {
     .select()
     .single()
 
-  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/+$/, '') ?? null
+  const siteUrl = resolveSiteUrl(request)
   const detailsUrl = siteUrl && scan ? `${siteUrl}/scans/${scan.id}` : null
 
   try {
