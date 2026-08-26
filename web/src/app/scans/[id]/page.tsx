@@ -412,8 +412,9 @@ export default function ScanDetailPage() {
                   onChange={(e) => setShowResolved(e.target.checked)}
                   className="h-3.5 w-3.5 rounded border-line bg-canvas accent-brand"
                 />
-              Include triaged
-            </label>
+                Include triaged
+              </label>
+            </div>
           }
         />
 
