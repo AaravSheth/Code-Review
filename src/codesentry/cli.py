@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 from typing import Annotated
@@ -87,15 +88,121 @@ def main(
     pass
 
 
+def _read_secret_line(prompt: str) -> str:
+    """Read one secret line, tolerating bracketed paste.
+
+    `getpass` reads the terminal in canonical mode with echo off. With bracketed
+    paste enabled — the default in zsh and most modern terminals — a paste
+    arrives wrapped in ESC[200~ … ESC[201~, and the trailing marker can leave the
+    read waiting for a newline that never comes. The result is a prompt that
+    appears to ignore Enter entirely.
+
+    So the terminal is put into raw mode and read a byte at a time: Enter ends
+    the line immediately, escape sequences are discarded as they arrive, and
+    nothing is echoed. Falls back to getpass, then to a plain read, on any
+    platform where that is unavailable (Windows, or a non-tty).
+    """
+    if not sys.stdin.isatty():
+        # Piped, e.g. `echo "$TOKEN" | codesentry login`.
+        console.print("[dim]Reading token from stdin…[/dim]")
+        return sys.stdin.readline()
+
+    try:
+        import termios
+        import tty
+    except ImportError:  # pragma: no cover - non-POSIX
+        from getpass import getpass
+
+        return getpass(prompt)
+
+    fd = sys.stdin.fileno()
+    try:
+        saved = termios.tcgetattr(fd)
+    except termios.error:  # pragma: no cover - not a real terminal
+        from getpass import getpass
+
+        return getpass(prompt)
+
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+
+    def read_byte() -> str:
+        """One byte straight from the fd.
+
+        `sys.stdin.read(1)` goes through Python's buffered TextIOWrapper, which
+        can wait for more input before returning even in raw mode — that block is
+        what made Enter appear to do nothing. os.read bypasses the buffer.
+        """
+        data = os.read(fd, 1)
+        return data.decode("utf-8", errors="ignore") if data else ""
+
+    chars: list[str] = []
+    try:
+        # TCSANOW, not tty.setraw's default TCSAFLUSH: flushing would discard
+        # anything already typed or pasted before the prompt was ready, after
+        # which the read blocks forever waiting for input that was thrown away.
+        tty.setraw(fd, termios.TCSANOW)
+        while True:
+            ch = read_byte()
+            if ch == "":                    # stream closed
+                break
+            if ch in ("\r", "\n"):          # Enter: done, immediately.
+                break
+            if ch == "\x03":                # Ctrl-C
+                raise KeyboardInterrupt
+            if ch == "\x04":                # Ctrl-D
+                if not chars:
+                    raise EOFError
+                break
+            if ch in ("\x7f", "\b"):        # Backspace
+                if chars:
+                    chars.pop()
+                continue
+            if ch == "\x1b":
+                # Escape sequence, including the ESC[200~ / ESC[201~ bracketed
+                # paste markers. Consume to its terminator and discard.
+                seq = ""
+                for _ in range(16):
+                    nxt = read_byte()
+                    if not nxt:
+                        break
+                    seq += nxt
+                    if nxt.isalpha() or nxt == "~":
+                        break
+                continue
+            if ch < " ":                    # any other control byte
+                continue
+            chars.append(ch)
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+
+    return "".join(chars)
+
+
 @app.command()
 def login(
     token: Annotated[
         str | None,
         typer.Option("--token", "-t", help="Access token from the dashboard (Settings → CLI)."),
     ] = None,
+    token_file: Annotated[
+        Path | None,
+        typer.Option("--token-file", help="Read the token from a file instead of pasting it."),
+    ] = None,
     api_url: Annotated[str, typer.Option("--api-url", help="CodeSentinel server URL.")] = DEFAULT_API,
 ) -> None:
     """Connect this machine to the hosted service. No AI key needed."""
+    if not token and token_file:
+        if not token_file.exists():
+            err_console.print(f"[red]{token_file} does not exist.[/red]")
+            raise typer.Exit(2)
+        token = token_file.read_text(encoding="utf-8", errors="replace")
+
+    if not token:
+        token = os.environ.get("CODESENTRY_TOKEN") or None
+
     if not token:
         console.print(
             "\n[bold]Connect the CLI[/bold]\n\n"
@@ -107,15 +214,7 @@ def login(
             "will be shown to confirm it registered.[/dim]\n"
         )
         try:
-            if sys.stdin.isatty():
-                # Interactive: hide the credential so it does not land on screen
-                # or in scrollback.
-                token = typer.prompt("Token", hide_input=True)
-            else:
-                # Piped, e.g. `echo "$TOKEN" | codesentry login` in CI. A hidden
-                # prompt reads from the tty and would hang here, so read stdin.
-                console.print("[dim]Reading token from stdin…[/dim]")
-                token = sys.stdin.readline()
+            token = _read_secret_line("Token: ")
         except (KeyboardInterrupt, EOFError):
             err_console.print("\n[yellow]Cancelled.[/yellow]")
             raise typer.Exit(1) from None

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -137,21 +138,41 @@ def login_with_password(api_url: str, supabase_url: str, anon_key: str, email: s
     )
 
 
+#: Bracketed-paste markers and any other ANSI escape sequence.
+#
+# zsh and most modern terminals enable bracketed paste, which wraps pasted text
+# in ESC[200~ … ESC[201~. A hidden prompt reads those bytes literally, so the
+# value fails validation and the trailing marker can leave the read waiting for
+# a newline that never arrives — which is exactly the "pressing Enter does
+# nothing" symptom.
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-Z\\-_]|\[20[01]~")
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
 def normalise_token(raw: str) -> str:
     """Clean up a pasted token.
 
-    Terminals and clipboards add noise: surrounding quotes, a trailing newline,
-    a stray `Bearer ` prefix copied from documentation, and — because some
-    terminals soft-wrap long values — embedded whitespace. A JWT never contains
-    whitespace, so stripping it is safe and prevents a confusing auth failure.
+    Terminals and clipboards add noise: bracketed-paste escape sequences,
+    surrounding quotes, a stray `Bearer ` prefix copied from documentation, and
+    whitespace introduced when a long value soft-wraps. A JWT contains none of
+    those, so removing them is safe and turns a baffling failure into a success.
     """
-    token = raw.strip()
-    token = token.strip('\'"')
-    if token.lower().startswith("bearer "):
-        token = token[7:]
-    # Remove any internal whitespace introduced by wrapping.
-    token = "".join(token.split())
-    return token
+    token = _ANSI_ESCAPE.sub("", raw)
+    token = _CONTROL_CHARS.sub("", token)
+    token = token.strip()
+
+    # Peel wrappers repeatedly: `bearer "<jwt>"` needs the prefix removed before
+    # the quotes are reachable, and `"bearer <jwt>"` needs the reverse order.
+    for _ in range(3):
+        before = token
+        token = token.strip().strip("'\"").strip()
+        if token.lower().startswith("bearer "):
+            token = token[7:].strip()
+        if token == before:
+            break
+
+    # A JWT never contains whitespace; drop any the terminal introduced.
+    return "".join(token.split())
 
 
 def looks_like_jwt(token: str) -> bool:

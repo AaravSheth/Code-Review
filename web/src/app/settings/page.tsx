@@ -37,36 +37,60 @@ export default function SettingsPage() {
   const [saving, setSaving] = useState(false)
   const [copying, setCopying] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [tokenExpiry, setTokenExpiry] = useState<number | null>(null)
   const supabase = createClientComponentClient()
 
   /**
-   * The CLI authenticates with the current Supabase access token. Reading it
-   * from the live session rather than storing a separate secret means it
-   * inherits the session's expiry instead of becoming a long-lived credential.
+   * Copy a *freshly minted* access token for the CLI.
+   *
+   * getSession() returns the session cached in localStorage, so reloading the
+   * page and copying again handed out the same already-expired token — the CLI
+   * then rejected it as expired with no obvious way to get a new one.
+   * refreshSession() forces the refresh-token exchange, guaranteeing a token
+   * that is valid for a full hour from now.
    */
   const copyCliToken = async () => {
     setCopying(true)
     try {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession()
+      let session = (await supabase.auth.refreshSession()).data.session
+
+      // If the refresh token itself is spent, fall back to whatever is cached
+      // so a still-valid session is not discarded.
+      if (!session?.access_token) {
+        session = (await supabase.auth.getSession()).data.session
+      }
 
       if (!session?.access_token) {
         toast.push({
           tone: 'error',
-          title: 'No active session',
-          message: 'Sign out and back in, then try again.',
+          title: 'Session expired',
+          message: 'Sign out and sign in again, then copy the token.',
+        })
+        return
+      }
+
+      const expiresAt = session.expires_at ? session.expires_at * 1000 : null
+      if (expiresAt && expiresAt <= Date.now()) {
+        toast.push({
+          tone: 'error',
+          title: 'Could not mint a fresh token',
+          message: 'Sign out and sign in again.',
         })
         return
       }
 
       await navigator.clipboard.writeText(session.access_token)
+      setTokenExpiry(expiresAt)
       setCopied(true)
       setTimeout(() => setCopied(false), 4000)
+
+      const minutes = expiresAt ? Math.round((expiresAt - Date.now()) / 60000) : null
       toast.push({
         tone: 'ok',
-        title: 'CLI token copied',
-        message: 'Run `codesentry login` and paste it when prompted.',
+        title: 'Fresh CLI token copied',
+        message: minutes
+          ? `Valid for about ${minutes} minutes. Run \`codesentry login\` and paste it now.`
+          : 'Run `codesentry login` and paste it when prompted.',
       })
     } catch (err) {
       toast.push({ tone: 'error', title: 'Could not copy', message: (err as Error).message })
@@ -342,6 +366,12 @@ python3 -m codesentry.cli remote owner/repo`}
                     character count confirms it registered.
                   </span>
                 </div>
+                {tokenExpiry && (
+                  <p className="mt-1.5 text-2xs text-ok">
+                    Fresh token copied — valid until{' '}
+                    {new Date(tokenExpiry).toLocaleTimeString()}. Each click mints a new one.
+                  </p>
+                )}
                 <p className="mt-2 text-2xs text-ink-faint text-pretty">
                   Scripting it instead? Both of these avoid the prompt:
                 </p>
