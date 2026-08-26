@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
+import { createClientComponentClient } from '@supabase/auth-helpers-nextjs'
 import { AppShell } from '@/components/AppShell'
 import {
   Button,
@@ -33,6 +34,45 @@ export default function SettingsPage() {
   const [loading, setLoading] = useState(true)
   const [token, setToken] = useState('')
   const [saving, setSaving] = useState(false)
+  const [copying, setCopying] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const supabase = createClientComponentClient()
+
+  /**
+   * The CLI authenticates with the current Supabase access token. Reading it
+   * from the live session rather than storing a separate secret means it
+   * inherits the session's expiry instead of becoming a long-lived credential.
+   */
+  const copyCliToken = async () => {
+    setCopying(true)
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession()
+
+      if (!session?.access_token) {
+        toast.push({
+          tone: 'error',
+          title: 'No active session',
+          message: 'Sign out and back in, then try again.',
+        })
+        return
+      }
+
+      await navigator.clipboard.writeText(session.access_token)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 4000)
+      toast.push({
+        tone: 'ok',
+        title: 'CLI token copied',
+        message: 'Run `codesentry login` and paste it when prompted.',
+      })
+    } catch (err) {
+      toast.push({ tone: 'error', title: 'Could not copy', message: (err as Error).message })
+    } finally {
+      setCopying(false)
+    }
+  }
 
   const load = useCallback(async () => {
     const res = await fetch('/api/settings')
@@ -255,22 +295,50 @@ export default function SettingsPage() {
           <Card>
             <CardHeader
               title="Command line"
-              subtitle="Optional. The web app does not require it — reviews run server-side."
+              subtitle="Runs reviews through this server, so you need no AI key of your own."
             />
-            <div className="space-y-3 p-5">
-              <p className="text-sm text-ink-dim text-pretty">
-                The Python CLI runs the same analysers on your own machine, which is useful for local
-                pre-commit checks and for private code you would rather not send to a hosted service.
-              </p>
-              <pre className="overflow-x-auto rounded-lg border border-line bg-canvas p-4 font-mono text-xs text-ink-dim">
-{`git clone https://github.com/Ravi-H-Bhatt/Code-Review.git
-cd Code-Review && pip install -e .
+            <div className="space-y-4 p-5">
+              <div>
+                <p className="text-xs font-semibold text-ink">1. Install</p>
+                <pre className="mt-1.5 overflow-x-auto rounded-lg border border-line bg-canvas p-3 font-mono text-xs text-ink-dim">
+{`pip install "git+https://github.com/Ravi-H-Bhatt/Code-Review.git"`}
+                </pre>
+                <p className="mt-1 text-2xs text-ink-faint">
+                  One command — no need to clone the repository.
+                </p>
+              </div>
 
-export GEMINI_API_KEY=your-key
-codesentry scan --url https://github.com/owner/repo`}
-              </pre>
-              <p className="text-xs text-ink-faint">
-                The CLI verifies your account is approved and counts against the same daily quota.
+              <div>
+                <p className="text-xs font-semibold text-ink">2. Connect this account</p>
+                <pre className="mt-1.5 overflow-x-auto rounded-lg border border-line bg-canvas p-3 font-mono text-xs text-ink-dim">
+{`codesentry login`}
+                </pre>
+                <p className="mt-1 text-2xs text-ink-faint">
+                  It will ask for the token below.
+                </p>
+                <div className="mt-2 flex gap-2">
+                  <Button size="sm" variant="secondary" onClick={copyCliToken} loading={copying}>
+                    {copied ? 'Copied' : 'Copy CLI token'}
+                  </Button>
+                </div>
+                <p className="mt-2 text-2xs text-medium text-pretty">
+                  This token grants access to your account. Treat it like a password, and run{' '}
+                  <span className="font-mono">codesentry logout</span> on machines you no longer use.
+                </p>
+              </div>
+
+              <div>
+                <p className="text-xs font-semibold text-ink">3. Review</p>
+                <pre className="mt-1.5 overflow-x-auto rounded-lg border border-line bg-canvas p-3 font-mono text-xs text-ink-dim">
+{`codesentry remote owner/repo
+codesentry remote owner/repo --pr 42
+codesentry remote owner/repo -f markdown -o report.md`}
+                </pre>
+              </div>
+
+              <p className="text-xs text-ink-faint text-pretty">
+                Results appear in this dashboard and count against the same daily quota. Your GitHub
+                token is used server-side, so private repositories work from the CLI too.
               </p>
             </div>
           </Card>

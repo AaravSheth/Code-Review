@@ -1,7 +1,7 @@
 'use client'
 
-import { useState } from 'react'
-import { useRouter } from 'next/navigation'
+import { Suspense, useCallback, useEffect, useState } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { AppShell } from '@/components/AppShell'
 import {
   Button,
@@ -46,8 +46,9 @@ function timeAgo(iso: string) {
 }
 
 /** Enter a repo → list its open PRs → review one. */
-export default function PullRequestsPage() {
+function PullRequestsView() {
   const router = useRouter()
+  const params = useSearchParams()
   const toast = useToast()
 
   const [input, setInput] = useState('')
@@ -57,15 +58,14 @@ export default function PullRequestsPage() {
   const [prs, setPrs] = useState<Pr[] | null>(null)
   const [reviewing, setReviewing] = useState<number | null>(null)
 
-  const fetchPrs = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const loadRepo = useCallback(async (slug: string) => {
     setLoading(true)
     setError(null)
     setPrs(null)
     setRepo(null)
 
     try {
-      const res = await fetch(`/api/github/prs?repo=${encodeURIComponent(input.trim())}`)
+      const res = await fetch(`/api/github/prs?repo=${encodeURIComponent(slug)}`)
       const data = await res.json()
 
       if (!res.ok) {
@@ -79,6 +79,20 @@ export default function PullRequestsPage() {
     } finally {
       setLoading(false)
     }
+  }, [])
+
+  // Deep link from the Repositories page: ?repo=owner/name loads immediately.
+  useEffect(() => {
+    const preset = params?.get('repo')
+    if (preset) {
+      setInput(preset)
+      loadRepo(preset)
+    }
+  }, [params, loadRepo])
+
+  const fetchPrs = (e: React.FormEvent) => {
+    e.preventDefault()
+    loadRepo(input.trim())
   }
 
   /** `prNumber === null` reviews the default branch instead of a pull request. */
@@ -278,5 +292,20 @@ export default function PullRequestsPage() {
         </Card>
       )}
     </AppShell>
+  )
+}
+
+/** useSearchParams needs a Suspense boundary for the route to prerender. */
+export default function PullRequestsPage() {
+  return (
+    <Suspense
+      fallback={
+        <AppShell title="Pull Requests">
+          <Skeleton className="h-40" />
+        </AppShell>
+      }
+    >
+      <PullRequestsView />
+    </Suspense>
   )
 }

@@ -36,8 +36,8 @@ from rq.job import Job
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from codesentry.config import get_settings
+from codesentry.models import ReviewRequest
 from codesentry.review.engine import ReviewEngine
-from codesentry.models import ReviewRequest, ReviewResult
 
 logger = logging.getLogger(__name__)
 
@@ -214,24 +214,23 @@ def get_job_status(redis_conn: Redis, job_id: str) -> dict[str, Any]:
             "result": job.result,
             "finished_at": job.ended_at.isoformat() if job.ended_at else None,
         }
-    elif job.is_failed:
+    if job.is_failed:
         return {
             "status": "failed",
             "error": str(job.exc_info) if job.exc_info else "Unknown error",
             "failed_at": job.ended_at.isoformat() if job.ended_at else None,
         }
-    elif job.is_started:
+    if job.is_started:
         return {
             "status": "running",
             "started_at": job.started_at.isoformat() if job.started_at else None,
         }
-    elif job.is_queued:
+    if job.is_queued:
         return {
             "status": "queued",
             "queued_at": job.enqueued_at.isoformat() if job.enqueued_at else None,
         }
-    else:
-        return {"status": "unknown"}
+    return {"status": "unknown"}
 
 
 def cancel_job(redis_conn: Redis, job_id: str) -> bool:

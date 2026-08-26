@@ -1,12 +1,19 @@
 """Command-line interface.
 
-Five ways in, one engine:
+Ways in, one engine:
 
+    codesentry login                          # connect to the hosted service
+    codesentry remote owner/repo              # review using CodeSentinel's AI key
     codesentry scan .                         # a local directory
     codesentry scan --url github.com/o/r      # a remote public repository
     codesentry review-pr owner/repo 42        # a pull-request diff
     codesentry serve                          # the dashboard
     codesentry mcp                            # as a tool for an AI agent
+
+`remote` exists so a user needs no AI provider key at all: the review runs on the
+server with CodeSentinel's credentials. `scan` and `review-pr` run entirely on
+this machine and need your own key for the LLM pass (they still work without one,
+reporting pattern and secret findings only).
 
 Exit codes are chosen so this works as a CI gate:
     0  clean, or nothing at/above --fail-on
@@ -35,6 +42,15 @@ from codesentry.ingest.repo import (
     local_repository,
 )
 from codesentry.models import ScanMode, ScanStats, Severity
+from codesentry.remote import (
+    DEFAULT_API,
+    Credentials,
+    RemoteError,
+    clear_credentials,
+    load_credentials,
+    review_remote,
+    save_credentials,
+)
 from codesentry.review.engine import ScanEngine, default_analyzers
 from codesentry.review.renderer import (
     render_console,
@@ -66,6 +82,245 @@ def main(
     ] = False,
 ) -> None:
     pass
+
+
+@app.command()
+def login(
+    token: Annotated[
+        str | None,
+        typer.Option("--token", "-t", help="Access token from the dashboard (Settings → CLI)."),
+    ] = None,
+    api_url: Annotated[str, typer.Option("--api-url", help="CodeSentinel server URL.")] = DEFAULT_API,
+) -> None:
+    """Connect this machine to the hosted service. No AI key needed."""
+    if not token:
+        console.print(
+            "\n[bold]Connect the CLI[/bold]\n\n"
+            f"1. Open [cyan]{api_url}/settings[/cyan]\n"
+            "2. Under [bold]Command line[/bold], click [bold]Copy CLI token[/bold]\n"
+            "3. Paste it below\n"
+        )
+        token = typer.prompt("Token", hide_input=True).strip()
+
+    if not token:
+        err_console.print("[red]No token provided.[/red]")
+        raise typer.Exit(2)
+
+    creds = Credentials(
+        api_url=api_url.rstrip("/"), access_token=token, refresh_token=None, email=None
+    )
+
+    # Prove the token works before writing it, so a bad paste fails here.
+    try:
+        with console.status("Verifying…"):
+            review_remote(creds, "octocat/Hello-World")
+    except RemoteError as exc:
+        message = str(exc)
+        # A quota or approval error still proves the token authenticated.
+        if "quota" in message.lower() or "approved" in message.lower() or "suspended" in message.lower():
+            console.print(f"[yellow]{message}[/yellow]")
+        else:
+            err_console.print(f"[red]{message}[/red]")
+            raise typer.Exit(2) from None
+
+    path = save_credentials(creds)
+    console.print(f"[green]Connected.[/green] Credentials saved to [dim]{path}[/dim]")
+    console.print("\nNow run: [cyan]codesentry remote owner/repo[/cyan]")
+
+
+@app.command()
+def logout() -> None:
+    """Remove stored credentials from this machine."""
+    if clear_credentials():
+        console.print("[green]Signed out.[/green]")
+    else:
+        console.print("[dim]No stored credentials.[/dim]")
+
+
+@app.command()
+def whoami() -> None:
+    """Show the connection this machine is using."""
+    creds = load_credentials()
+    if not creds:
+        console.print("[dim]Not connected. Run `codesentry login`.[/dim]")
+        raise typer.Exit(1)
+    console.print(f"Server : [cyan]{creds.api_url}[/cyan]")
+    console.print(f"Token  : [dim]{creds.masked}[/dim]")
+    if creds.email:
+        console.print(f"Account: {creds.email}")
+
+
+@app.command()
+def remote(
+    repository: Annotated[str, typer.Argument(help="owner/repo or a GitHub URL.")],
+    pr: Annotated[int | None, typer.Option("--pr", help="Review only this pull request.")] = None,
+    output_format: Annotated[
+        str, typer.Option("--format", "-f", help="console | json | markdown")
+    ] = "console",
+    out_file: Annotated[
+        Path | None, typer.Option("--out", "-o", help="Write the report to a file.")
+    ] = None,
+    api_url: Annotated[str | None, typer.Option("--api-url")] = None,
+) -> None:
+    """Review a repository using the hosted service (no AI key required)."""
+    creds = load_credentials()
+    if not creds:
+        err_console.print(
+            "[red]Not connected.[/red] Run [cyan]codesentry login[/cyan] first, "
+            "or set CODESENTRY_TOKEN."
+        )
+        raise typer.Exit(2)
+
+    if api_url:
+        creds = Credentials(
+            api_url=api_url.rstrip("/"),
+            access_token=creds.access_token,
+            refresh_token=creds.refresh_token,
+            email=creds.email,
+        )
+
+    target = f"{repository}#{pr}" if pr else repository
+    try:
+        with console.status(f"Reviewing {target} on {creds.api_url}…"):
+            result = review_remote(creds, repository, pr)
+    except RemoteError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(2) from None
+
+    findings = result.get("findings") or []
+
+    if output_format == "json":
+        payload = json.dumps(result, indent=2)
+        _emit(payload, out_file)
+        return
+
+    if output_format == "markdown":
+        _emit(_remote_markdown(result), out_file)
+        return
+
+    _print_remote_console(result, findings)
+
+    if out_file:
+        _emit(_remote_markdown(result), out_file)
+
+
+def _emit(text: str, out_file: Path | None) -> None:
+    if out_file:
+        out_file.write_text(text, encoding="utf-8")
+        console.print(f"[green]Wrote {out_file}[/green]")
+    else:
+        console.print(text)
+
+
+def _print_remote_console(result: dict[str, object], findings: list[dict[str, object]]) -> None:
+    from rich.panel import Panel
+    from rich.table import Table
+
+    counts = result.get("counts") or {}
+    grade = str(result.get("grade") or "?")
+    colour = {"A": "green", "B": "green", "C": "yellow", "D": "orange3", "F": "red"}.get(grade, "white")
+
+    header = Table.grid(padding=(0, 2))
+    header.add_row("Repository", str(result.get("repo") or ""))
+    if result.get("pr_number"):
+        header.add_row("Pull request", f"#{result['pr_number']}")
+    header.add_row("Grade", f"[{colour}]{grade}[/{colour}]")
+    header.add_row("Risk score", f"{result.get('risk_score', 0)}/100")
+    header.add_row("Files analysed", str(result.get("files_analysed", 0)))
+    header.add_row("Findings", str(len(findings)))
+    if result.get("ai_provider"):
+        header.add_row("AI provider", str(result["ai_provider"]))
+    console.print(Panel(header, title="CodeSentinel review", border_style=colour))
+
+    if isinstance(counts, dict) and counts:
+        summary = "  ".join(
+            f"[{c}]{sev}: {counts.get(sev, 0)}[/{c}]"
+            for sev, c in (
+                ("critical", "red"),
+                ("high", "orange3"),
+                ("medium", "yellow"),
+                ("low", "blue"),
+                ("info", "dim"),
+            )
+            if counts.get(sev)
+        )
+        if summary:
+            console.print(summary + "\n")
+
+    if summary_text := result.get("ai_summary"):
+        console.print(Panel(str(summary_text), title="Summary", border_style="cyan"))
+
+    for note in result.get("notes") or []:
+        console.print(f"[dim]note: {note}[/dim]")
+
+    if not findings:
+        if int(result.get("files_analysed") or 0) == 0:
+            console.print(
+                "\n[yellow]Nothing was analysed — no reviewable source files were found. "
+                "This is not a clean result.[/yellow]"
+            )
+        else:
+            console.print("\n[green]No findings.[/green]")
+        return
+
+    console.print()
+    for f in findings:
+        sev = str(f.get("severity", "info"))
+        tone = {
+            "critical": "red",
+            "high": "orange3",
+            "medium": "yellow",
+            "low": "blue",
+            "info": "dim",
+        }.get(sev, "white")
+        location = f"{f.get('file_path')}:{f.get('line_start') or '?'}"
+        body = [str(f.get("description") or "")]
+        if f.get("evidence"):
+            body.append(f"\n[dim]{f['evidence']}[/dim]")
+        if f.get("recommendation"):
+            body.append(f"\n[bold]Fix:[/bold] {f['recommendation']}")
+        if f.get("cwe"):
+            body.append(f"\n[dim]{f['cwe']}[/dim]")
+        console.print(
+            Panel(
+                "\n".join(body),
+                title=f"[{tone}]{sev.upper()}[/{tone}]  {f.get('title')}",
+                subtitle=location,
+                border_style=tone,
+            )
+        )
+
+
+def _remote_markdown(result: dict[str, object]) -> str:
+    findings = result.get("findings") or []
+    lines = [
+        f"# CodeSentinel report — {result.get('repo')}",
+        "",
+        f"- Grade: **{result.get('grade')}**",
+        f"- Risk score: {result.get('risk_score', 0)}/100",
+        f"- Files analysed: {result.get('files_analysed', 0)}",
+        f"- Findings: {len(findings)}",
+    ]
+    if result.get("pr_number"):
+        lines.insert(1, f"\nPull request #{result['pr_number']}")
+    if result.get("ai_summary"):
+        lines += ["", "## Summary", "", str(result["ai_summary"])]
+    lines += ["", "## Findings", ""]
+    if not findings:
+        lines.append("No findings.")
+    for f in findings:
+        lines += [
+            f"### [{str(f.get('severity', '')).upper()}] {f.get('title')}",
+            "",
+            f"- Location: `{f.get('file_path')}:{f.get('line_start') or '?'}`",
+            f"- Rule: `{f.get('rule_id')}`" + (f" · {f.get('cwe')}" if f.get("cwe") else ""),
+            "",
+            str(f.get("description") or ""),
+        ]
+        if f.get("recommendation"):
+            lines += ["", f"**Fix:** {f['recommendation']}"]
+        lines.append("")
+    return "\n".join(lines)
 
 
 @app.command()

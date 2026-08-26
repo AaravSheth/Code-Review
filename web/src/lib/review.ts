@@ -35,12 +35,21 @@ import { aiConfigured, reviewWithAi, type ModelFile } from './ai'
 
 export { GitHubError }
 
-/** Files fetched from GitHub for pattern analysis. */
-const MAX_FILES = 28
-/** Files forwarded to the model. Each one costs tokens and latency. */
-const MAX_AI_FILES = 8
-/** Parallel GitHub requests. Above ~6 secondary rate limits start to bite. */
-const CONCURRENCY = 6
+/**
+ * Budgets.
+ *
+ * Deterministic analysis is cheap (regex over already-fetched text), so the file
+ * ceiling is set by GitHub fetch latency rather than CPU. The AI pass is the
+ * expensive part, so it runs on the highest-risk subset, split into batches that
+ * are issued concurrently to keep the whole request inside the serverless limit.
+ */
+const MAX_FILES = 80
+/** Files forwarded to the model in total. */
+const MAX_AI_FILES = 18
+/** Files per model request. Smaller batches reduce truncation risk. */
+const AI_BATCH_SIZE = 6
+/** Parallel GitHub requests. Above ~8 secondary rate limits start to bite. */
+const CONCURRENCY = 8
 
 export type ReviewOutcome = {
   repo_full_name: string
@@ -188,10 +197,33 @@ export async function runReview(opts: {
       ? `Repository: ${meta.full_name}\nPull request #${opts.prNumber}: ${prTitle ?? ''}\nPrimary language: ${meta.language ?? 'unknown'}\nOnly comment on code visible below.`
       : `Repository: ${meta.full_name}\nDefault branch: ${meta.default_branch}\nPrimary language: ${meta.language ?? 'unknown'}`
 
-    try {
-      const review = await reviewWithAi(aiFiles, context)
-      aiSummary = review.summary
+    // Split into batches so more files get real attention than one huge prompt
+    // would allow, and issue them together to stay inside the time budget.
+    const batches: ModelFile[][] = []
+    for (let i = 0; i < aiFiles.length; i += AI_BATCH_SIZE) {
+      batches.push(aiFiles.slice(i, i + AI_BATCH_SIZE))
+    }
+
+    const results = await Promise.allSettled(
+      batches.map((batch, i) =>
+        reviewWithAi(
+          batch,
+          `${context}\n(Batch ${i + 1} of ${batches.length}.)`
+        )
+      )
+    )
+
+    const summaries: string[] = []
+    const failures: string[] = []
+
+    for (const outcome of results) {
+      if (outcome.status === 'rejected') {
+        failures.push((outcome.reason as Error)?.message ?? 'unknown error')
+        continue
+      }
+      const review = outcome.value
       aiProvider = review.provider
+      if (review.summary) summaries.push(review.summary)
 
       for (const f of review.findings) {
         findings.push({
@@ -210,8 +242,17 @@ export async function runReview(opts: {
           source: 'llm',
         })
       }
-    } catch (err) {
-      notes.push(`AI review unavailable: ${(err as Error).message}`)
+    }
+
+    aiSummary = summaries.join(' ').slice(0, 2000)
+
+    // Partial failure is worth reporting: the review is thinner than it looks.
+    if (failures.length === batches.length) {
+      notes.push(`AI review unavailable: ${failures[0]}`)
+    } else if (failures.length > 0) {
+      notes.push(
+        `${failures.length} of ${batches.length} AI batches failed (${failures[0]}); findings from the rest are included.`
+      )
     }
   }
 

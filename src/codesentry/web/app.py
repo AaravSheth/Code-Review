@@ -60,9 +60,9 @@ from codesentry.review.engine import ScanEngine, default_analyzers
 from codesentry.review.renderer import render_json, render_markdown, render_sarif
 from codesentry.security.url_guard import UrlRejected, validate_repo_url
 from codesentry.storage.supabase import SupabaseError, get_supabase
+from codesentry.web import ui
 from codesentry.web.security_headers import SecurityHeadersMiddleware
 from codesentry.web.store import JobStatus, RateLimiter, ScanStore
-from codesentry.web import ui
 
 logger = logging.getLogger(__name__)
 

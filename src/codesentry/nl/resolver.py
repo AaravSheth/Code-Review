@@ -85,7 +85,7 @@ _STOPWORDS = frozenset(
         "minor", "major", "report", "output", "format", "json", "sarif",
         "markdown", "console", "terminal", "comment", "comments", "llm", "ai",
         "model", "static", "tools", "tool", "lint", "linting", "findings",
-        "finding", "everything", "fail", "block", "gate", "before", "after",
+        "finding", "fail", "block", "gate", "before", "after",
         "new", "old", "latest", "current", "whole", "entire", "rest",
     }
 )

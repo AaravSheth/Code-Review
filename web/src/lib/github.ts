@@ -89,11 +89,35 @@ async function ghFetch<T>(path: string, token?: string | null): Promise<T> {
 /* -------------------------------------------------------------------------- */
 
 const REVIEWABLE = new Set([
-  'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs',
-  'py', 'rb', 'go', 'rs', 'java', 'kt', 'swift',
-  'php', 'cs', 'c', 'h', 'cpp', 'hpp', 'scala',
-  'sh', 'bash', 'sql', 'tf', 'yml', 'yaml',
-  'env', 'json', 'toml', 'ini', 'conf',
+  // JS/TS ecosystem
+  'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'mts', 'cts',
+  'vue', 'svelte', 'astro',
+  // other languages
+  'py', 'rb', 'go', 'rs', 'java', 'kt', 'kts', 'swift', 'dart',
+  'php', 'cs', 'c', 'h', 'cpp', 'hpp', 'cc', 'hh', 'm', 'mm',
+  'scala', 'groovy', 'gradle', 'lua', 'pl', 'pm', 'r', 'jl',
+  'ex', 'exs', 'erl', 'clj', 'cljs', 'hs', 'zig', 'nim', 'sol',
+  // shell and infra
+  'sh', 'bash', 'zsh', 'fish', 'ps1', 'psm1', 'bat', 'cmd',
+  'tf', 'tfvars', 'hcl', 'dockerfile',
+  // data, config and schema — where credentials usually hide
+  'sql', 'prisma', 'graphql', 'gql', 'proto',
+  'yml', 'yaml', 'json', 'json5', 'toml', 'ini', 'conf', 'cfg',
+  'properties', 'env', 'plist', 'xml',
+  // templates that can carry injection
+  'html', 'htm', 'ejs', 'hbs', 'pug', 'erb', 'jinja', 'j2', 'twig',
+])
+
+/** Extensionless files that still matter for security review. */
+const REVIEWABLE_NAMES = new Set([
+  'dockerfile',
+  'makefile',
+  'jenkinsfile',
+  'procfile',
+  'gemfile',
+  'rakefile',
+  'brewfile',
+  'vagrantfile',
 ])
 
 const SKIP_DIR =
@@ -104,9 +128,20 @@ const SKIP_FILE =
 
 export function isReviewable(path: string): boolean {
   if (SKIP_DIR.test(path) || SKIP_FILE.test(path)) return false
-  const base = path.split('/').pop() ?? ''
+
+  const base = (path.split('/').pop() ?? '').toLowerCase()
+
+  // Dotfiles that commonly hold credentials or CI configuration.
   if (base.startsWith('.env')) return true
-  const ext = base.includes('.') ? base.split('.').pop()!.toLowerCase() : ''
+  if (base.startsWith('.npmrc') || base.startsWith('.netrc') || base.startsWith('.pypirc')) {
+    return true
+  }
+
+  if (REVIEWABLE_NAMES.has(base)) return true
+  // Dockerfile.backend, Dockerfile.worker, etc.
+  if (base.startsWith('dockerfile')) return true
+
+  const ext = base.includes('.') ? (base.split('.').pop() ?? '') : ''
   return REVIEWABLE.has(ext)
 }
 

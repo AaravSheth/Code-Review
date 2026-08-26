@@ -29,12 +29,12 @@ from codesentry.models import (
     Category,
     CommitInfo,
     Finding,
+    RepoTarget,
     ScanMode,
     ScanResult,
     ScanStats,
     Severity,
     SourceFile,
-    RepoTarget,
 )
 
 logger = logging.getLogger(__name__)

@@ -13,6 +13,7 @@ import {
   Input,
   SeverityBadge,
   Skeleton,
+  Spinner,
   StatusBadge,
   cx,
   useToast,
@@ -80,6 +81,13 @@ export default function ScanDetailPage() {
   const [question, setQuestion] = useState('')
   const [asking, setAsking] = useState(false)
   const [answer, setAnswer] = useState<{ text: string; provider: string } | null>(null)
+
+  // Per-finding Q&A threads, keyed by finding id.
+  type ChatTurn = { q: string; a: string; ok: boolean }
+  const [findingChat, setFindingChat] = useState<
+    Record<string, { busy: boolean; turns: ChatTurn[] }>
+  >({})
+  const [findingInput, setFindingInput] = useState<Record<string, string>>({})
 
   const load = useCallback(async () => {
     const res = await fetch(`/api/scans/${id}`)
@@ -167,46 +175,56 @@ export default function ScanDetailPage() {
     }
   }
 
-  /* ---- report downloads (client-side, no extra endpoint) ---- */
-  const download = (kind: 'json' | 'md') => {
-    if (!scan) return
+  /* ---- per-finding Q&A ---- */
+  const askAboutFinding = async (finding: Finding, prompt: string) => {
+    setFindingChat((prev) => ({
+      ...prev,
+      [finding.id]: { ...(prev[finding.id] ?? { turns: [] }), busy: true },
+    }))
 
-    const body =
-      kind === 'json'
-        ? JSON.stringify({ scan, findings }, null, 2)
-        : [
-            `# CodeSentinel report — ${repoName(scan.repository_url)}`,
-            scan.pr_number ? `\nPull request #${scan.pr_number}: ${scan.pr_title ?? ''}` : '',
-            `\n- Grade: **${scan.grade ?? 'n/a'}**`,
-            `- Risk score: ${scan.risk_score ?? 0}/100`,
-            `- Findings: ${scan.findings_count}`,
-            `- Files analysed: ${scan.files_analysed ?? 0}`,
-            `- Scanned: ${new Date(scan.created_at).toISOString()}`,
-            scan.ai_summary ? `\n## Summary\n\n${scan.ai_summary}` : '',
-            '\n## Findings\n',
-            ...(findings.length
-              ? findings.map((f) =>
-                  [
-                    `### [${f.severity.toUpperCase()}] ${f.title}`,
-                    `\n- Location: \`${f.file_path}${f.line_start ? `:${f.line_start}` : ''}\``,
-                    `- Rule: \`${f.rule_id}\`${f.cwe ? ` · ${f.cwe}` : ''}`,
-                    f.description ? `\n${f.description}` : '',
-                    f.recommendation ? `\n**Fix:** ${f.recommendation}` : '',
-                    '',
-                  ].join('\n')
-                )
-              : ['No findings.']),
-          ].join('\n')
+    try {
+      const question = `About the finding "${finding.title}" at ${finding.file_path}:${
+        finding.line_start ?? '?'
+      } (rule ${finding.rule_id}). ${prompt}`
 
-    const blob = new Blob([body], {
-      type: kind === 'json' ? 'application/json' : 'text/markdown',
-    })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `codesentinel-${scan.id.slice(0, 8)}.${kind}`
-    a.click()
-    URL.revokeObjectURL(url)
+      const res = await fetch('/api/ask', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question, scan_id: id, finding_id: finding.id }),
+      })
+      const data = await res.json()
+
+      setFindingChat((prev) => {
+        const existing = prev[finding.id] ?? { turns: [] }
+        return {
+          ...prev,
+          [finding.id]: {
+            busy: false,
+            turns: [
+              ...existing.turns,
+              {
+                q: prompt,
+                a: res.ok
+                  ? data.answer
+                  : `${data.error ?? 'Assistant failed'}${data.message ? ` — ${data.message}` : ''}`,
+                ok: res.ok,
+              },
+            ],
+          },
+        }
+      })
+    } catch (err) {
+      setFindingChat((prev) => {
+        const existing = prev[finding.id] ?? { turns: [] }
+        return {
+          ...prev,
+          [finding.id]: {
+            busy: false,
+            turns: [...existing.turns, { q: prompt, a: (err as Error).message, ok: false }],
+          },
+        }
+      })
+    }
   }
 
   if (loading) {
@@ -247,14 +265,18 @@ export default function ScanDetailPage() {
           : 'Default branch review'
       }
       actions={
-        <div className="flex gap-2">
-          <Button variant="secondary" size="sm" onClick={() => download('md')}>
-            Markdown
-          </Button>
-          <Button variant="secondary" size="sm" onClick={() => download('json')}>
-            JSON
-          </Button>
-        </div>
+        <Button
+          size="sm"
+          onClick={() => window.open(`/scans/${id}/report?print=1`, '_blank')}
+          icon={
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M12 3v12m0 0 4-4m-4 4-4-4" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" strokeLinecap="round" />
+            </svg>
+          }
+        >
+          Download report
+        </Button>
       }
     >
       {/* ---- verdict ---- */}
@@ -536,6 +558,81 @@ export default function ScanDetailPage() {
                             Reopen
                           </Button>
                         )}
+                      </div>
+
+                      {/* ---- per-finding assistant ---- */}
+                      <div className="rounded-lg border border-line bg-canvas p-3">
+                        <p className="text-2xs font-semibold uppercase tracking-wide text-brand">
+                          Ask about this finding
+                        </p>
+
+                        {(findingChat[f.id]?.turns ?? []).map((turn, i) => (
+                          <div key={i} className="mt-3 space-y-1.5">
+                            <p className="text-xs font-medium text-ink-dim">{turn.q}</p>
+                            <p
+                              className={cx(
+                                'whitespace-pre-wrap rounded-md border p-2.5 text-xs text-pretty',
+                                turn.ok
+                                  ? 'border-line bg-surface text-ink-dim'
+                                  : 'border-critical/30 bg-critical/10 text-critical'
+                              )}
+                            >
+                              {turn.a}
+                            </p>
+                          </div>
+                        ))}
+
+                        {findingChat[f.id]?.busy && (
+                          <p className="mt-3 flex items-center gap-2 text-xs text-ink-faint">
+                            <Spinner size={12} /> Reading the code…
+                          </p>
+                        )}
+
+                        <div className="mt-3 flex flex-wrap gap-1.5">
+                          {[
+                            'Is this a real problem or a false positive?',
+                            'Show me exactly how to fix this',
+                            'How could an attacker exploit this?',
+                          ].map((q) => (
+                            <button
+                              key={q}
+                              disabled={findingChat[f.id]?.busy}
+                              onClick={() => askAboutFinding(f, q)}
+                              className="rounded-full border border-line bg-elevated px-2.5 py-1 text-2xs text-ink-dim transition-colors hover:border-line-strong hover:text-ink disabled:opacity-50"
+                            >
+                              {q}
+                            </button>
+                          ))}
+                        </div>
+
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault()
+                            const text = (findingInput[f.id] ?? '').trim()
+                            if (!text) return
+                            askAboutFinding(f, text)
+                            setFindingInput((prev) => ({ ...prev, [f.id]: '' }))
+                          }}
+                          className="mt-2 flex gap-2"
+                        >
+                          <Input
+                            value={findingInput[f.id] ?? ''}
+                            onChange={(e) =>
+                              setFindingInput((prev) => ({ ...prev, [f.id]: e.target.value }))
+                            }
+                            placeholder="Ask your own question about this finding"
+                            className="text-xs"
+                          />
+                          <Button
+                            type="submit"
+                            size="sm"
+                            disabled={
+                              findingChat[f.id]?.busy || !(findingInput[f.id] ?? '').trim()
+                            }
+                          >
+                            Ask
+                          </Button>
+                        </form>
                       </div>
                     </div>
                   )}

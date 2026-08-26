@@ -23,7 +23,7 @@ Never:
 import hashlib
 import hmac
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -46,7 +46,7 @@ class WebhookEvent(BaseModel):
     repository_full_name: str = Field(..., description="owner/repo")
     pr_number: int | None = Field(None, description="PR number if applicable")
     action: str | None = Field(None, description="Event action (opened, synchronize, etc)")
-    received_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    received_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     processed_at: datetime | None = None
     status: str = Field(default="received", description="received | enqueued | completed | failed")
     job_id: str | None = Field(None, description="Worker job ID if enqueued")

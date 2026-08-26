@@ -53,7 +53,7 @@ class AIResponse:
 
 class AIClient:
     """Unified AI client that supports multiple providers."""
-    
+
     def __init__(
         self,
         provider: str = "gemini",
@@ -74,7 +74,7 @@ class AIClient:
         self.provider = AIProvider(provider.lower())
         self.temperature = temperature
         self.max_tokens = max_tokens
-        
+
         # Set default models
         default_models = {
             AIProvider.GEMINI: "gemini-1.5-flash",
@@ -82,13 +82,13 @@ class AIClient:
             AIProvider.ANTHROPIC: "claude-3-sonnet-20240229",
         }
         self.model = model or default_models.get(self.provider, "")
-        
+
         # Get API keys
         self.api_key = api_key or self._get_api_key()
-        
+
         # Initialize provider
         self._init_provider()
-    
+
     def _get_api_key(self) -> str | None:
         """Get API key from environment."""
         env_keys = {
@@ -100,7 +100,7 @@ class AIClient:
         if key_name:
             return os.getenv(key_name)
         return None
-    
+
     def _init_provider(self) -> None:
         """Initialize the provider client."""
         if self.provider == AIProvider.GEMINI:
@@ -110,24 +110,24 @@ class AIClient:
                 raise ValueError("GOOGLE_API_KEY environment variable not set")
             genai.configure(api_key=self.api_key)
             self.client = genai.GenerativeModel(self.model)
-        
+
         elif self.provider == AIProvider.OPENAI:
             if not HAS_OPENAI:
                 raise ImportError("openai not installed. Run: pip install openai")
             if not self.api_key:
                 raise ValueError("OPENAI_API_KEY environment variable not set")
             self.client = openai.OpenAI(api_key=self.api_key)
-        
+
         elif self.provider == AIProvider.ANTHROPIC:
             if not HAS_ANTHROPIC:
                 raise ImportError("anthropic not installed. Run: pip install anthropic")
             if not self.api_key:
                 raise ValueError("ANTHROPIC_API_KEY environment variable not set")
             self.client = anthropic.Anthropic(api_key=self.api_key)
-        
+
         else:
             self.client = None
-    
+
     def analyze_code(self, code: str, filename: str, context: str = "") -> AIResponse:
         """Analyze code for security and quality issues.
         
@@ -141,7 +141,7 @@ class AIClient:
         """
         prompt = self._build_review_prompt(code, filename, context)
         return self.generate(prompt)
-    
+
     def analyze_pr_diff(self, diff: str, pr_title: str, pr_description: str = "") -> AIResponse:
         """Analyze a pull request diff.
         
@@ -190,7 +190,7 @@ Format your response as JSON with this structure:
 }}
 """
         return self.generate(prompt)
-    
+
     def _build_review_prompt(self, code: str, filename: str, context: str) -> str:
         """Build code review prompt."""
         return f"""Analyze this code file for security vulnerabilities and code quality issues.
@@ -226,7 +226,7 @@ Format response as JSON:
   ]
 }}
 """
-    
+
     def generate(self, prompt: str) -> AIResponse:
         """Generate AI response.
         
@@ -242,28 +242,28 @@ Format response as JSON:
                 provider="none",
                 model="none"
             )
-        
+
         if self.provider == AIProvider.GEMINI:
             return self._generate_gemini(prompt)
-        elif self.provider == AIProvider.OPENAI:
+        if self.provider == AIProvider.OPENAI:
             return self._generate_openai(prompt)
-        elif self.provider == AIProvider.ANTHROPIC:
+        if self.provider == AIProvider.ANTHROPIC:
             return self._generate_anthropic(prompt)
-        
+
         raise ValueError(f"Unsupported provider: {self.provider}")
-    
+
     def _generate_gemini(self, prompt: str) -> AIResponse:
         """Generate with Google Gemini."""
         generation_config = {
             "temperature": self.temperature,
             "max_output_tokens": self.max_tokens,
         }
-        
+
         response = self.client.generate_content(
             prompt,
             generation_config=generation_config
         )
-        
+
         return AIResponse(
             content=response.text,
             provider="gemini",
@@ -271,7 +271,7 @@ Format response as JSON:
             tokens_used=response.usage_metadata.total_token_count if hasattr(response, 'usage_metadata') else 0,
             finish_reason=getattr(response.candidates[0], 'finish_reason', None) if response.candidates else None
         )
-    
+
     def _generate_openai(self, prompt: str) -> AIResponse:
         """Generate with OpenAI."""
         response = self.client.chat.completions.create(
@@ -283,7 +283,7 @@ Format response as JSON:
             temperature=self.temperature,
             max_tokens=self.max_tokens,
         )
-        
+
         return AIResponse(
             content=response.choices[0].message.content,
             provider="openai",
@@ -291,7 +291,7 @@ Format response as JSON:
             tokens_used=response.usage.total_tokens if response.usage else 0,
             finish_reason=response.choices[0].finish_reason if response.choices else None
         )
-    
+
     def _generate_anthropic(self, prompt: str) -> AIResponse:
         """Generate with Anthropic Claude."""
         message = self.client.messages.create(
@@ -302,7 +302,7 @@ Format response as JSON:
                 {"role": "user", "content": prompt}
             ]
         )
-        
+
         return AIResponse(
             content=message.content[0].text,
             provider="anthropic",
@@ -329,10 +329,10 @@ def get_ai_client(
     """
     provider = provider or os.getenv("AI_PROVIDER", "gemini")
     model = model or os.getenv("AI_MODEL")
-    
+
     temperature = float(os.getenv("AI_TEMPERATURE", "0.3"))
     max_tokens = int(os.getenv("AI_MAX_TOKENS", "4096"))
-    
+
     return AIClient(
         provider=provider,
         model=model,
