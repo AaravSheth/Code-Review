@@ -176,10 +176,19 @@ export async function POST(request: Request) {
   profile = byLogin ?? null
 
   if (!profile) {
+    /*
+     * Exact match, not a LIKE pattern. A wildcard such as %owner/repo% would
+     * also match `other/owner/repo-fork`, which could attribute a scan — and
+     * its quota cost — to an unrelated account.
+     */
     const { data: priorScan } = await admin
       .from('scans')
       .select('user_id')
-      .ilike('repository_url', `%${repoFullName}%`)
+      .in('repository_url', [
+        `https://github.com/${repoFullName}`,
+        `https://github.com/${repoFullName}.git`,
+        repoFullName,
+      ])
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle()

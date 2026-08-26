@@ -108,8 +108,13 @@ export async function POST(request: Request) {
     .join('\n')
 
   try {
-    const { answer, provider } = await askAboutCode(question, context, files)
-    return NextResponse.json({ answer, provider, files_used: files.length })
+    const { answer, provider, refused } = await askAboutCode(question, context, files)
+    return NextResponse.json({
+      answer,
+      provider,
+      refused: refused === true,
+      files_used: files.length,
+    })
   } catch (err) {
     return NextResponse.json(
       { error: 'Assistant unavailable', message: (err as Error).message },

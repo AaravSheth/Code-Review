@@ -304,17 +304,30 @@ export default function SettingsPage() {
                 code={`python3 -m pip install --user "git+https://github.com/Ravi-H-Bhatt/Code-Review.git"`}
               />
               <p className="-mt-3 text-2xs text-ink-faint text-pretty">
-                No clone needed. Use <span className="font-mono">python3 -m pip</span> rather than{' '}
-                <span className="font-mono">pip</span> — on macOS a bare{' '}
-                <span className="font-mono">pip</span> usually is not on PATH and fails with
-                &ldquo;command not found&rdquo;. If{' '}
-                <span className="font-mono">codesentry</span> is not found afterwards, add the user
-                bin directory to your PATH:
+                No clone needed. Use <span className="font-mono">python3 -m pip</span>, not a bare{' '}
+                <span className="font-mono">pip</span> — on macOS that is usually not on PATH.
               </p>
-              <CodeBlock code={`export PATH="$(python3 -m site --user-base)/bin:$PATH"`} />
 
               <div>
-                <CodeBlock label="2. Connect this account" code={`codesentry login`} />
+                <CodeBlock
+                  label="2. Put codesentry on your PATH (one time)"
+                  code={`echo 'export PATH="$(python3 -m site --user-base)/bin:$PATH"' >> ~/.zshrc
+source ~/.zshrc
+codesentry --version`}
+                />
+                <p className="mt-1.5 text-2xs text-ink-faint text-pretty">
+                  <span className="font-mono">pip install --user</span> puts the executable in your
+                  Python user bin directory, which macOS does not search by default — that is the
+                  cause of <span className="font-mono">zsh: command not found: codesentry</span>.
+                  Using bash? Replace <span className="font-mono">~/.zshrc</span> with{' '}
+                  <span className="font-mono">~/.bash_profile</span>. If you would rather not edit
+                  your shell profile, this always works instead:
+                </p>
+                <CodeBlock code={`python3 -m codesentry.cli --version`} className="mt-2" />
+              </div>
+
+              <div>
+                <CodeBlock label="3. Connect this account" code={`codesentry login`} />
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   <Button size="sm" variant="secondary" onClick={copyCliToken} loading={copying}>
                     {copied ? 'Copied' : 'Copy CLI token'}
@@ -328,7 +341,7 @@ export default function SettingsPage() {
               </div>
 
               <CodeBlock
-                label="3. Review"
+                label="4. Review"
                 code={`codesentry remote owner/repo
 codesentry remote owner/repo --pr 42
 codesentry remote owner/repo -f markdown -o report.md`}
@@ -336,7 +349,7 @@ codesentry remote owner/repo -f markdown -o report.md`}
 
               <div>
                 <CodeBlock
-                  label="4. Block risky pushes (optional)"
+                  label="5. Block risky pushes (optional)"
                   code={`cd /path/to/your/repo
 codesentry install-hooks --fail-on high`}
                 />
