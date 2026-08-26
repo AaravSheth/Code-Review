@@ -102,6 +102,38 @@ export async function PATCH(request: Request) {
       }
 
       const ghUser = (await res.json()) as GhUser
+
+      /*
+       * /user succeeds for any valid token, including a fine-grained one with no
+       * permissions and no repository access granted. Storing such a token looks
+       * like success and then fails confusingly later: an empty repository list,
+       * and "Not permitted on this repository" when enabling automatic review.
+       * So check it can actually see a repository before accepting it.
+       */
+      const reposRes = await fetch('https://api.github.com/user/repos?per_page=1', {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'CodeSentinel-AI',
+        },
+        cache: 'no-store',
+      })
+
+      if (reposRes.ok) {
+        const sample = (await reposRes.json()) as unknown[]
+        if (Array.isArray(sample) && sample.length === 0) {
+          return NextResponse.json(
+            {
+              error: 'That token cannot see any repositories',
+              message:
+                'The token is valid but has no repository access. On github.com/settings/tokens open this token, set Repository access to "All repositories" (or select the ones you want), then under Repository permissions grant Contents: Read-only, Pull requests: Read-only, Webhooks: Read and write, and Checks: Read and write.',
+            },
+            { status: 400 }
+          )
+        }
+      }
+
       update.github_token = token
       update.github_username = ghUser.login
       update.github_mcp_connected = true
