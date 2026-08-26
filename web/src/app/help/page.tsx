@@ -113,30 +113,30 @@ export default function HelpPage() {
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-800">
+    <div className="min-h-screen bg-[rgb(8,9,12)]">
       {/* Header */}
-      <header className="border-b border-gray-200 dark:border-gray-700 bg-white/80 dark:bg-gray-900/80 backdrop-blur-sm sticky top-0 z-10">
+      <header className="border-b border-[rgb(35,38,47)] bg-[rgb(15,17,22)]/90 backdrop-blur-sm sticky top-0 z-10">
         <div className="max-w-5xl mx-auto px-4 py-4 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center animate-pulse">
-              <Sparkles className="w-5 h-5 text-white" />
+            <div className="w-10 h-10 rounded-full bg-[rgb(45,212,191)]/10 border border-[rgb(45,212,191)] flex items-center justify-center">
+              <Sparkles className="w-5 h-5 text-[rgb(45,212,191)]" />
             </div>
             <div>
-              <h1 className="text-xl font-bold text-gray-900 dark:text-white">CodeSentry AI Help</h1>
-              <p className="text-sm text-gray-600 dark:text-gray-400">Your intelligent assistant</p>
+              <h1 className="text-xl font-bold text-[rgb(232,237,247)]">CodeSentry AI Help</h1>
+              <p className="text-sm text-[rgb(154,166,189)]">Your intelligent assistant</p>
             </div>
           </div>
           <div className="flex gap-2">
             <a
               href="/docs/CLI_GUIDE.md"
-              className="flex items-center gap-2 px-3 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors"
+              className="flex items-center gap-2 px-3 py-2 text-sm text-[rgb(154,166,189)] hover:bg-[rgb(21,24,31)] hover:text-[rgb(232,237,247)] rounded-lg transition-colors"
             >
               <BookOpen className="w-4 h-4" />
               <span className="hidden sm:inline">Docs</span>
             </a>
             <a
               href="/"
-              className="flex items-center gap-2 px-3 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors"
+              className="flex items-center gap-2 px-3 py-2 text-sm text-[rgb(154,166,189)] hover:bg-[rgb(21,24,31)] hover:text-[rgb(232,237,247)] rounded-lg transition-colors"
             >
               <Terminal className="w-4 h-4" />
               <span className="hidden sm:inline">Dashboard</span>
@@ -149,7 +149,7 @@ export default function HelpPage() {
         {/* Quick Questions */}
         {messages.length <= 1 && (
           <div className="mb-6 animate-fade-in">
-            <h2 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3">
+            <h2 className="text-sm font-semibold text-[rgb(232,237,247)] mb-3">
               Quick Questions
             </h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -157,7 +157,7 @@ export default function HelpPage() {
                 <button
                   key={idx}
                   onClick={() => handleQuickQuestion(question)}
-                  className="text-left px-4 py-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg hover:border-blue-500 hover:shadow-md transition-all duration-200 text-sm text-gray-700 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 group"
+                  className="text-left px-4 py-3 bg-[rgb(15,17,22)] border border-[rgb(35,38,47)] rounded-lg hover:border-[rgb(45,212,191)] hover:shadow-lg hover:shadow-[rgb(45,212,191)]/10 transition-all duration-200 text-sm text-[rgb(232,237,247)] hover:text-[rgb(45,212,191)] group"
                   style={{
                     animationDelay: `${idx * 50}ms`,
                     animation: 'slideUp 0.5s ease-out backwards'
@@ -185,20 +185,20 @@ export default function HelpPage() {
               <div
                 className={`max-w-[80%] rounded-2xl px-4 py-3 ${
                   message.role === 'user'
-                    ? 'bg-blue-600 text-white ml-auto'
-                    : 'bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 border border-gray-200 dark:border-gray-700 shadow-sm'
+                    ? 'bg-[rgb(45,212,191)] text-[rgb(8,9,12)] ml-auto'
+                    : 'bg-[rgb(15,17,22)] text-[rgb(232,237,247)] border border-[rgb(35,38,47)] shadow-sm'
                 }`}
               >
                 {message.role === 'assistant' && (
-                  <div className="flex items-center gap-2 mb-2 pb-2 border-b border-gray-200 dark:border-gray-700">
-                    <div className="w-6 h-6 rounded-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center">
-                      <Sparkles className="w-3 h-3 text-white" />
+                  <div className="flex items-center gap-2 mb-2 pb-2 border-b border-[rgb(35,38,47)]">
+                    <div className="w-6 h-6 rounded-full bg-[rgb(45,212,191)]/10 border border-[rgb(45,212,191)] flex items-center justify-center">
+                      <Sparkles className="w-3 h-3 text-[rgb(45,212,191)]" />
                     </div>
-                    <span className="text-xs font-semibold text-gray-600 dark:text-gray-400">
+                    <span className="text-xs font-semibold text-[rgb(154,166,189)]">
                       AI Assistant
                     </span>
                     {message.safe && (
-                      <CheckCircle className="w-4 h-4 text-green-500 ml-auto" />
+                      <CheckCircle className="w-4 h-4 text-[rgb(45,212,191)] ml-auto" />
                     )}
                   </div>
                 )}
@@ -211,7 +211,7 @@ export default function HelpPage() {
                         ) : line.startsWith('#') ? (
                           <div className="font-semibold mt-2">{line.replace(/^#+\s/, '')}</div>
                         ) : line.match(/^```/) ? (
-                          <code className="block bg-gray-100 dark:bg-gray-900 p-2 rounded mt-1 text-xs">
+                          <code className="block bg-[rgb(8,9,12)] p-2 rounded mt-1 text-xs">
                             {line.replace(/```\w*/, '')}
                           </code>
                         ) : (
@@ -221,7 +221,7 @@ export default function HelpPage() {
                     ))}
                   </div>
                 </div>
-                <div className="text-xs text-gray-500 dark:text-gray-500 mt-2">
+                <div className="text-xs text-[rgb(107,118,137)] mt-2">
                   {message.timestamp.toLocaleTimeString()}
                 </div>
               </div>
@@ -230,10 +230,10 @@ export default function HelpPage() {
 
           {isLoading && (
             <div className="flex justify-start animate-fade-in">
-              <div className="max-w-[80%] rounded-2xl px-4 py-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 shadow-sm">
+              <div className="max-w-[80%] rounded-2xl px-4 py-3 bg-[rgb(15,17,22)] border border-[rgb(35,38,47)] shadow-sm">
                 <div className="flex items-center gap-2">
-                  <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
-                  <span className="text-sm text-gray-600 dark:text-gray-400">Thinking...</span>
+                  <Loader2 className="w-4 h-4 animate-spin text-[rgb(45,212,191)]" />
+                  <span className="text-sm text-[rgb(154,166,189)]">Thinking...</span>
                 </div>
               </div>
             </div>
@@ -243,7 +243,7 @@ export default function HelpPage() {
         </div>
 
         {/* Input */}
-        <div className="border-t border-gray-200 dark:border-gray-700 pt-4 bg-white/50 dark:bg-gray-900/50 backdrop-blur-sm">
+        <div className="border-t border-[rgb(35,38,47)] pt-4 bg-[rgb(15,17,22)]/90 backdrop-blur-sm">
           <form onSubmit={handleSubmit} className="flex gap-2">
             <input
               ref={inputRef}
@@ -251,20 +251,20 @@ export default function HelpPage() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Ask me anything about CodeSentry..."
-              className="flex-1 px-4 py-3 border border-gray-300 dark:border-gray-600 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 placeholder-gray-500 dark:placeholder-gray-400"
+              className="flex-1 px-4 py-3 border border-[rgb(35,38,47)] rounded-xl focus:outline-none focus:ring-2 focus:ring-[rgb(45,212,191)]/20 focus:border-[rgb(45,212,191)] bg-[rgb(8,9,12)] text-[rgb(232,237,247)] placeholder-[rgb(107,118,137)]"
               disabled={isLoading}
               maxLength={1000}
             />
             <button
               type="submit"
               disabled={!input.trim() || isLoading}
-              className="px-6 py-3 bg-blue-600 text-white rounded-xl hover:bg-blue-700 disabled:bg-gray-300 dark:disabled:bg-gray-700 disabled:cursor-not-allowed transition-colors flex items-center gap-2 font-medium shadow-lg hover:shadow-xl"
+              className="px-6 py-3 bg-[rgb(45,212,191)] text-[rgb(8,9,12)] rounded-xl hover:bg-[rgb(13,148,136)] disabled:bg-[rgb(35,38,47)] disabled:text-[rgb(107,118,137)] disabled:cursor-not-allowed transition-colors flex items-center gap-2 font-medium shadow-lg hover:shadow-xl hover:shadow-[rgb(45,212,191)]/20"
             >
               <Send className="w-4 h-4" />
               <span className="hidden sm:inline">Send</span>
             </button>
           </form>
-          <div className="flex items-center gap-2 mt-2 text-xs text-gray-500 dark:text-gray-500">
+          <div className="flex items-center gap-2 mt-2 text-xs text-[rgb(107,118,137)]">
             <AlertCircle className="w-3 h-3" />
             <span>Protected against prompt injection. Only CodeSentry-related questions.</span>
           </div>
