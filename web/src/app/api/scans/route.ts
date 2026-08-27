@@ -22,6 +22,7 @@ export async function POST(request: Request) {
 
   let body: {
     repository_url?: string
+    scan_name?: string
     ref?: string
     result?: {
       findings?: Array<{
@@ -70,6 +71,9 @@ export async function POST(request: Request) {
     )
   }
 
+  // Use scan_name as the display target when provided (e.g. from CLI --name)
+  const displayUrl = body.scan_name?.trim() || repositoryUrl
+
   if (!body.result || typeof body.result !== 'object') {
     return NextResponse.json(
       { error: 'result object is required' },
@@ -86,7 +90,7 @@ export async function POST(request: Request) {
     .from('scans')
     .insert({
       user_id: userId,
-      repository_url: repositoryUrl,
+      repository_url: displayUrl,
       ref: body.ref ?? 'HEAD',
       status: 'completed',
       source: 'cli',
@@ -148,7 +152,7 @@ export async function POST(request: Request) {
   }
 
   await audit(supabase, userId, 'scan.uploaded', 'scan', scan.id, {
-    repository_url: repositoryUrl,
+    repository_url: displayUrl,
     findings: findings.length,
     source: 'cli',
   })

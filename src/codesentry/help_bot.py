@@ -25,7 +25,8 @@ CODESENTRY_KNOWLEDGE = """
 - `codesentry --version` - Show version information
 
 ### Scanning Commands
-- `codesentry scan <path>` - Scan a directory or repository
+- `codesentry scan <path>` - Scan a directory or repository (local output only)
+- `codesentry scan <path> --upload` - Scan and upload results to dashboard (requires login)
 - `codesentry scan <path> --format json` - Output in JSON format
 - `codesentry scan <path> --format sarif` - Output in SARIF format
 - `codesentry scan <path> --format markdown` - Output in Markdown format
@@ -36,6 +37,17 @@ CODESENTRY_KNOWLEDGE = """
 - `codesentry scan <path> --mode blobs` - Scan all git blobs
 - `codesentry scan <path> --min-severity medium` - Only show medium or higher severity
 - `codesentry scan <path> --out report.json` - Save report to file
+
+**NEW: Upload Local Scans**
+After running `codesentry login`, you can now upload local scan results to the dashboard:
+```bash
+codesentry scan /path/to/project --upload
+```
+This will:
+- Run the full security scan locally
+- Use the server's AI analysis (no local API keys needed)
+- Upload results to your dashboard
+- Display a link to view results online
 
 ### Authentication Commands
 - `codesentry login` - Authenticate with CodeSentry dashboard

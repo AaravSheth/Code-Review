@@ -537,6 +537,10 @@ def scan(
     no_history: Annotated[bool, typer.Option("--no-history", help="Skip git history scanning.")] = False,
     no_llm: Annotated[bool, typer.Option("--no-llm", help="Skip the LLM pass.")] = False,
     upload: Annotated[bool, typer.Option("--upload", help="Upload results to dashboard (requires login).")] = False,
+    scan_name: Annotated[
+        str | None,
+        typer.Option("--name", "-n", help="Human-readable name for the scan shown on the dashboard."),
+    ] = None,
     verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False,
 ) -> None:
     """Scan a repository and report findings.
@@ -651,6 +655,26 @@ def scan(
                 "[yellow]Not authenticated. Run 'codesentry login' first to upload scans.[/yellow]"
             )
         else:
+            # Prompt for a scan name if not provided via --name
+            resolved_name = scan_name
+            if not resolved_name:
+                if sys.stdin.isatty():
+                    console.print("\n[bold]Scan name[/bold]")
+                    console.print(
+                        "[dim]Give this scan a descriptive name so it's easy to find on the dashboard.[/dim]"
+                    )
+                    try:
+                        raw = typer.prompt(
+                            "Name",
+                            default=path.name if path else (url or "."),
+                        )
+                        resolved_name = raw.strip() or (path.name if path else (url or "."))
+                    except (KeyboardInterrupt, EOFError):
+                        err_console.print("\n[yellow]Upload cancelled.[/yellow]")
+                        raise typer.Exit(0) from None
+                else:
+                    # Non-interactive (CI): fall back to path name or URL slug
+                    resolved_name = path.name if path else (url or ".")
             try:
                 with console.status("Uploading scan to dashboard…"):
                     import hashlib
@@ -690,6 +714,7 @@ def scan(
 
                     payload = {
                         "repository_url": url if url else str(path),
+                        "scan_name": resolved_name,
                         "ref": ref or "HEAD",
                         "result": {
                             "findings": [_finding_to_row(f) for f in result.findings],

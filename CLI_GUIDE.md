@@ -142,6 +142,25 @@ codesentry scan --url https://github.com/owner/repo # clone and scan
 codesentry scan --url owner/repo --ref develop      # a specific branch
 ```
 
+### Upload local scans to dashboard (NEW)
+
+After running `codesentry login`, you can upload local scan results to the dashboard:
+
+```bash
+codesentry scan . --upload
+```
+
+This combines the benefits of local scanning with dashboard visibility:
+- Scans run on your machine (code never leaves except for AI analysis)
+- Uses the server's AI provider (no local API keys needed)
+- Results appear in your dashboard alongside remote scans
+- Full findings, risk scores, and grades are preserved
+- Works with local paths that aren't on GitHub
+
+**Authentication required:** You must be logged in (`codesentry login`) to use `--upload`.
+
+**Note:** Without `--upload`, scans are local-only and don't appear in the dashboard.
+
 ### Controlling output and noise
 
 ```bash
