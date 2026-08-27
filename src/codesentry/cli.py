@@ -658,23 +658,24 @@ def scan(
             # Prompt for a scan name if not provided via --name
             resolved_name = scan_name
             if not resolved_name:
+                # path.name returns '' for '.' — use the resolved absolute path name instead
+                default_name = (
+                    path.resolve().name if path else None
+                ) or (url or "local-scan")
                 if sys.stdin.isatty():
                     console.print("\n[bold]Scan name[/bold]")
                     console.print(
                         "[dim]Give this scan a descriptive name so it's easy to find on the dashboard.[/dim]"
                     )
                     try:
-                        raw = typer.prompt(
-                            "Name",
-                            default=path.name if path else (url or "."),
-                        )
-                        resolved_name = raw.strip() or (path.name if path else (url or "."))
+                        raw = typer.prompt("Name", default=default_name)
+                        resolved_name = raw.strip() or default_name
                     except (KeyboardInterrupt, EOFError):
                         err_console.print("\n[yellow]Upload cancelled.[/yellow]")
                         raise typer.Exit(0) from None
                 else:
-                    # Non-interactive (CI): fall back to path name or URL slug
-                    resolved_name = path.name if path else (url or ".")
+                    # Non-interactive (CI): fall back to resolved path name or URL slug
+                    resolved_name = default_name
             try:
                 with console.status("Uploading scan to dashboard…"):
                     import hashlib
