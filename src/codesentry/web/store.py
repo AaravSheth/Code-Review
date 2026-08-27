@@ -116,6 +116,18 @@ class ScanStore:
             ids = list(self._order)[-limit:]
             return [self._jobs[i] for i in reversed(ids) if i in self._jobs]
 
+    def delete(self, job_id: str) -> bool:
+        """Delete a specific job. Returns True if deleted, False if not found."""
+        with self._lock:
+            if job_id in self._jobs:
+                del self._jobs[job_id]
+                try:
+                    self._order.remove(job_id)
+                except ValueError:
+                    pass  # Already removed
+                return True
+            return False
+
     def _evict_locked(self) -> None:
         """Drop expired jobs, then oldest-first if over capacity."""
         while self._order:

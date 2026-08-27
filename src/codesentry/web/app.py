@@ -531,6 +531,26 @@ async def get_scan(job_id: str, user: UserDep) -> dict[str, object]:
     return payload
 
 
+@app.delete("/api/scans/{job_id}")
+async def delete_scan(job_id: str, user: UserDep) -> dict[str, str]:
+    """Delete a scan. Only the owner can delete."""
+    job = _owned_job(job_id, user)
+    
+    # Delete from store (in-memory)
+    store.delete(job_id)
+    
+    # Delete from Supabase if in hosted mode
+    if AUTH_ENABLED:
+        try:
+            sb = get_supabase()
+            sb.table("scans").delete().eq("id", job_id).execute()
+        except Exception as e:
+            logger.error(f"Failed to delete scan from Supabase: {e}")
+            # Don't fail the request if Supabase delete fails
+    
+    return {"message": "Scan deleted"}
+
+
 @app.get("/api/scans/{job_id}/{fmt}")
 async def get_scan_rendered(job_id: str, fmt: str, user: UserDep) -> PlainTextResponse:
     job = _owned_job(job_id, user)
@@ -744,8 +764,8 @@ async def help_bot_ask(
     Protected against prompt injection and jailbreaking attempts.
     """
     try:
-        # get_ai_response is NOT async, so don't await it
-        response = await asyncio.to_thread(get_ai_response, payload.question)
+        # get_ai_response is NOW async, so await it directly
+        response = await get_ai_response(payload.question)
         return {
             "success": True,
             "response": response["answer"],

@@ -368,12 +368,35 @@ export default function DashboardPage() {
                           {timeAgo(scan.created_at)}
                         </td>
                         <td className="px-5 py-3.5 text-right">
-                          <Link
-                            href={`/scans/${scan.id}`}
-                            className="text-xs font-medium text-brand transition-opacity hover:opacity-80"
-                          >
-                            View
-                          </Link>
+                          <div className="flex items-center justify-end gap-2">
+                            <Link
+                              href={`/scans/${scan.id}`}
+                              className="text-xs font-medium text-brand transition-opacity hover:opacity-80"
+                            >
+                              View
+                            </Link>
+                            <button
+                              onClick={async () => {
+                                if (!confirm('Delete this scan? This cannot be undone.')) return
+                                try {
+                                  const res = await fetch(`/api/scans/${scan.id}`, { method: 'DELETE' })
+                                  if (res.ok) {
+                                    toast.push({ tone: 'ok', title: 'Scan deleted' })
+                                    loadScans()
+                                  } else {
+                                    const body = await res.json()
+                                    toast.push({ tone: 'error', title: body.error || 'Could not delete' })
+                                  }
+                                } catch (err) {
+                                  toast.push({ tone: 'error', title: 'Delete failed', message: (err as Error).message })
+                                }
+                              }}
+                              className="text-xs font-medium text-medium transition-opacity hover:opacity-80"
+                              title="Delete scan"
+                            >
+                              ✕
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
