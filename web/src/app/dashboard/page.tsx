@@ -63,7 +63,13 @@ type Scan = {
 }
 
 function repoName(url: string) {
-  return url.replace(/^https?:\/\/(www\.)?github\.com\//, '').replace(/\.git$/, '')
+  if (!url) return '(unnamed)'
+  // If it looks like a GitHub URL, strip the prefix
+  if (url.startsWith('http://') || url.startsWith('https://')) {
+    return url.replace(/^https?:\/\/(www\.)?github\.com\//, '').replace(/\.git$/, '')
+  }
+  // Local path like '.' or '/Users/...' → show as-is (it's a user-supplied name)
+  return url
 }
 
 function timeAgo(iso: string) {

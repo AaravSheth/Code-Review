@@ -39,7 +39,10 @@ const ORDER: Severity[] = ['critical', 'high', 'medium', 'low', 'info']
 
 function repoName(url: string | null) {
   if (!url) return 'unknown'
-  return url.replace(/^https?:\/\/(www\.)?github\.com\//, '').replace(/\.git$/, '')
+  if (url.startsWith('http://') || url.startsWith('https://')) {
+    return url.replace(/^https?:\/\/(www\.)?github\.com\//, '').replace(/\.git$/, '')
+  }
+  return url
 }
 
 /** Cross-scan triage queue: everything still open, worst first. */

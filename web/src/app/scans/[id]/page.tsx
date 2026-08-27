@@ -62,7 +62,11 @@ type Finding = {
 const ORDER: Severity[] = ['critical', 'high', 'medium', 'low', 'info']
 
 function repoName(url: string) {
-  return url.replace(/^https?:\/\/(www\.)?github\.com\//, '').replace(/\.git$/, '')
+  if (!url) return '(unnamed)'
+  if (url.startsWith('http://') || url.startsWith('https://')) {
+    return url.replace(/^https?:\/\/(www\.)?github\.com\//, '').replace(/\.git$/, '')
+  }
+  return url
 }
 
 export default function ScanDetailPage() {
