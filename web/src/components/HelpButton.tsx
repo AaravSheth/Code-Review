@@ -30,15 +30,15 @@ function MarkdownContent({ content }: { content: string }) {
   let i = 0
 
   while (i < lines.length) {
-    const line = lines[i]
+    const line = lines[i] ?? ''
 
     // Fenced code block
     if (line.trimStart().startsWith('```')) {
       const lang = line.replace(/^```/, '').trim()
       const codeLines: string[] = []
       i++
-      while (i < lines.length && !lines[i].trimStart().startsWith('```')) {
-        codeLines.push(lines[i])
+      while (i < lines.length && !lines[i]!.trimStart().startsWith('```')) {
+        codeLines.push(lines[i]!)
         i++
       }
       elements.push(
@@ -53,8 +53,8 @@ function MarkdownContent({ content }: { content: string }) {
     // Table (line contains |)
     if (line.includes('|')) {
       const tableLines: string[] = []
-      while (i < lines.length && lines[i].includes('|')) {
-        tableLines.push(lines[i])
+      while (i < lines.length && lines[i]!.includes('|')) {
+        tableLines.push(lines[i]!)
         i++
       }
       const rows = tableLines.filter(r => !/^\s*\|[-|\s:]+\|\s*$/.test(r))

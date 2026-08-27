@@ -27,14 +27,14 @@ function MarkdownContent({ content, isUser }: { content: string; isUser?: boolea
   let i = 0
 
   while (i < lines.length) {
-    const line = lines[i]
+    const line = lines[i] ?? ''
 
     // Fenced code block
     if (line.trimStart().startsWith('```')) {
       const codeLines: string[] = []
       i++
-      while (i < lines.length && !lines[i].trimStart().startsWith('```')) {
-        codeLines.push(lines[i])
+      while (i < lines.length && !lines[i]!.trimStart().startsWith('```')) {
+        codeLines.push(lines[i]!)
         i++
       }
       elements.push(
@@ -49,8 +49,8 @@ function MarkdownContent({ content, isUser }: { content: string; isUser?: boolea
     // Table
     if (line.includes('|')) {
       const tableLines: string[] = []
-      while (i < lines.length && lines[i].includes('|')) {
-        tableLines.push(lines[i])
+      while (i < lines.length && lines[i]!.includes('|')) {
+        tableLines.push(lines[i]!)
         i++
       }
       const rows = tableLines.filter(r => !/^\s*\|[-|\s:]+\|\s*$/.test(r))
