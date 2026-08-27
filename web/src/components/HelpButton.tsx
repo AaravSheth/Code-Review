@@ -38,7 +38,8 @@ export function HelpButton() {
       })
       
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`)
+        const errorData = await res.json().catch(() => ({}))
+        throw new Error(errorData.error || `HTTP ${res.status}`)
       }
       
       const data = await res.json()
@@ -49,9 +50,14 @@ export function HelpButton() {
       }
       setMessages((prev) => [...prev, assistantMsg])
     } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : 'Unknown error'
+      const fallbackMsg = errorMessage.includes('API') || errorMessage.includes('key')
+        ? '⚙️ AI help is not configured. Please set GEMINI_API_KEY in your environment. Check CLI_GUIDE.md for documentation.'
+        : '❌ Connection error. Please check your network connection and try again.'
+        
       setMessages((prev) => [
         ...prev,
-        { role: 'assistant', content: '❌ Connection error. Please check your network and API configuration.' },
+        { role: 'assistant', content: fallbackMsg },
       ])
     } finally {
       setLoading(false)
