@@ -536,9 +536,13 @@ def scan(
     no_static: Annotated[bool, typer.Option("--no-static", help="Skip bandit/ruff/semgrep.")] = False,
     no_history: Annotated[bool, typer.Option("--no-history", help="Skip git history scanning.")] = False,
     no_llm: Annotated[bool, typer.Option("--no-llm", help="Skip the LLM pass.")] = False,
+    upload: Annotated[bool, typer.Option("--upload", help="Upload results to dashboard (requires login).")] = False,
     verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False,
 ) -> None:
-    """Scan a repository and report findings."""
+    """Scan a repository and report findings.
+    
+    By default, runs locally and outputs to console. Use --upload to send results to the dashboard.
+    """
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.WARNING,
         format="%(levelname)s %(name)s: %(message)s",
@@ -636,6 +640,46 @@ def scan(
         else:
             # print() not console.print(), so JSON/SARIF stays machine-parseable.
             print(rendered)  # noqa: T201
+
+    # --- upload to dashboard ---
+    if upload:
+        from codesentry.remote import load_credentials
+        
+        creds = load_credentials()
+        if not creds:
+            err_console.print(
+                "[yellow]Not authenticated. Run 'codesentry login' first to upload scans.[/yellow]"
+            )
+        else:
+            try:
+                with console.status("Uploading scan to dashboard…"):
+                    # Upload the scan results as JSON
+                    import httpx
+                    
+                    response = httpx.post(
+                        f"{creds.api_url}/api/scans/upload",
+                        headers={
+                            "Authorization": f"Bearer {creds.access_token}",
+                            "Content-Type": "application/json",
+                        },
+                        json={
+                            "repository_url": url if url else f"local:{path}",
+                            "ref": ref,
+                            "result": result.model_dump(mode="json"),
+                        },
+                        timeout=60.0,
+                    )
+                    response.raise_for_status()
+                    data = response.json()
+                    scan_id = data.get("scan_id")
+                    console.print(
+                        f"[green]✓ Uploaded to dashboard[/green]\n"
+                        f"View at: [cyan]{creds.api_url}/scans/{scan_id}[/cyan]"
+                    )
+            except httpx.HTTPError as exc:
+                err_console.print(f"[yellow]Upload failed: {exc}[/yellow]")
+            except Exception as exc:
+                err_console.print(f"[yellow]Upload error: {exc}[/yellow]")
 
     # --- gate ---
     if fail_on:

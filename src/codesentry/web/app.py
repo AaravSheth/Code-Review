@@ -475,6 +475,101 @@ async def create_scan(
     return JSONResponse({"id": job.id, "status": job.status.value}, status_code=202)
 
 
+@app.post("/api/scans/upload", status_code=201)
+async def upload_scan(
+    request: Request,
+    user: UserDep,
+    payload: Annotated[dict, Body()],
+) -> dict[str, str]:
+    """Upload a scan result from CLI.
+    
+    This allows local scans to be uploaded to the dashboard after completion.
+    """
+    if not AUTH_ENABLED:
+        raise HTTPException(404, "Upload endpoint requires authentication.")
+    
+    if user is None:
+        raise HTTPException(401, "Authentication required.")
+    
+    allowed, retry_after = limiter.check(_rate_limit_key(request, user))
+    if not allowed:
+        return JSONResponse(
+            {"detail": "Rate limit reached. Try again later."},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+    _enforce_quota(user)
+    
+    repository_url = payload.get("repository_url", "")
+    ref = payload.get("ref")
+    result_data = payload.get("result")
+    
+    if not result_data:
+        raise HTTPException(422, "Missing scan result data.")
+    
+    # Parse the result
+    try:
+        result = ScanResult.model_validate(result_data)
+    except Exception as exc:
+        raise HTTPException(422, f"Invalid result format: {exc}") from None
+    
+    # Store in database
+    client = get_supabase()
+    if client is None:
+        raise HTTPException(503, "Database not configured.")
+    
+    try:
+        db_scan_id = client.create_scan(
+            user.id, repository_url, target_url=repository_url, target_ref=ref
+        )
+        
+        # Update with results
+        counts = {s.value: n for s, n in result.counts().items()}
+        client.update_scan(
+            db_scan_id,
+            status="done",
+            stage="complete",
+            grade=result.grade,
+            risk_score=result.risk_score,
+            finding_count=len(result.findings),
+            count_critical=counts.get("critical", 0),
+            count_high=counts.get("high", 0),
+            count_medium=counts.get("medium", 0),
+            count_low=counts.get("low", 0),
+            count_info=counts.get("info", 0),
+            files_scanned=result.stats.files_scanned,
+            commits_scanned=result.stats.commits_scanned,
+            duration_seconds=result.stats.duration_seconds,
+            analyzers_run=list(result.analyzers_run),
+            llm_used=result.llm_used,
+            finished_at="now()",
+        )
+        
+        # Insert findings
+        client.insert_findings(
+            db_scan_id,
+            [
+                {
+                    "rule_id": f.rule_id,
+                    "title": f.title[:300],
+                    "severity": f.severity.value,
+                    "category": f.category.value,
+                    "confidence": f.confidence,
+                    "file_path": (f.file or "")[:500] or None,
+                    "line": f.line,
+                    "analyzer": f.analyzer,
+                    "group_hash": f.group,
+                }
+                for f in result.findings
+            ],
+        )
+        
+        return {"scan_id": db_scan_id, "message": "Scan uploaded successfully"}
+        
+    except SupabaseError as exc:
+        raise HTTPException(502, f"Database error: {exc}") from None
+
+
 @app.post("/api/ask")
 async def ask(
     request: Request,
@@ -539,11 +634,13 @@ async def delete_scan(job_id: str, user: UserDep) -> dict[str, str]:
     # Delete from store (in-memory)
     store.delete(job_id)
     
-    # Delete from Supabase if in hosted mode
-    if AUTH_ENABLED:
+    # Delete from Supabase if in hosted mode and job has db_scan_id
+    if AUTH_ENABLED and job.db_scan_id:
         try:
-            sb = get_supabase()
-            sb.table("scans").delete().eq("id", job_id).execute()
+            client = get_supabase()
+            if client:
+                # Use the Supabase client's table method
+                client.table("scans").delete().eq("id", job.db_scan_id).execute()
         except Exception as e:
             logger.error(f"Failed to delete scan from Supabase: {e}")
             # Don't fail the request if Supabase delete fails

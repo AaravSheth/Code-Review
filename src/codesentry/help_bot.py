@@ -372,7 +372,7 @@ async def get_ai_response(question: str) -> dict[str, Any]:
             client = Groq(api_key=settings.groq_api_key)
             
             response = client.chat.completions.create(
-                model=settings.groq_model or "llama-3.1-70b-versatile",
+                model=settings.groq_model or "openai/gpt-oss-120b",
                 messages=[
                     {"role": "system", "content": safe_prompt.split("User question:")[0]},
                     {"role": "user", "content": sanitized_question}

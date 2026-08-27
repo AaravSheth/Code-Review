@@ -21,6 +21,7 @@ dependencies = [
     "google-generativeai>=0.3.0",  # Google Gemini
     "openai>=1.0.0",  # OpenAI GPT
     "anthropic>=0.18.0",  # Anthropic Claude
+    "groq>=0.4.0",  # Groq (fast inference)
     "supabase>=2.0.0",  # Supabase client for web integration
     "python-dotenv>=1.0.0",  # Environment variable management
 ]

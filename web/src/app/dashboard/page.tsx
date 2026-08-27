@@ -382,7 +382,7 @@ export default function DashboardPage() {
                                   const res = await fetch(`/api/scans/${scan.id}`, { method: 'DELETE' })
                                   if (res.ok) {
                                     toast.push({ tone: 'ok', title: 'Scan deleted' })
-                                    loadScans()
+                                    load()
                                   } else {
                                     const body = await res.json()
                                     toast.push({ tone: 'error', title: body.error || 'Could not delete' })
