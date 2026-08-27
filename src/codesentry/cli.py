@@ -644,7 +644,7 @@ def scan(
     # --- upload to dashboard ---
     if upload:
         from codesentry.remote import load_credentials
-        
+
         creds = load_credentials()
         if not creds:
             err_console.print(
@@ -653,29 +653,86 @@ def scan(
         else:
             try:
                 with console.status("Uploading scan to dashboard…"):
-                    # Upload the scan results as JSON
+                    import hashlib
                     import httpx
-                    
+
+                    severity_counts = result.counts()
+
+                    # Translate CLI Finding model fields → dashboard schema fields.
+                    # CLI uses: file, line, message, suggestion, group
+                    # Dashboard expects: file_path, line_start, description,
+                    #                    recommendation, fingerprint, category, rule_id
+                    def _finding_to_row(f: object) -> dict:  # type: ignore[type-arg]
+                        from codesentry.models import Finding
+                        assert isinstance(f, Finding)
+                        # Build a stable fingerprint from rule + file + line.
+                        raw = f"{f.rule_id}:{f.file or ''}:{f.line or 0}"
+                        fingerprint = hashlib.sha256(raw.encode()).hexdigest()[:16]
+                        return {
+                            "severity": f.severity.value,
+                            "category": f.category.value,
+                            "rule_id": f.rule_id,
+                            "file_path": f.file or "",
+                            "line_start": f.line,
+                            "line_end": f.line,
+                            "title": f.title,
+                            "description": f.message,
+                            "recommendation": f.suggestion or "",
+                            "confidence": {"high": 0.9, "medium": 0.7, "low": 0.4}.get(
+                                f.confidence, 0.7
+                            ),
+                            "fingerprint": fingerprint,
+                            "evidence": f.excerpt,
+                            "source": f.analyzer,
+                        }
+
+                    from codesentry.models import Severity as S
+
+                    payload = {
+                        "repository_url": url if url else str(path),
+                        "ref": ref or "HEAD",
+                        "result": {
+                            "findings": [_finding_to_row(f) for f in result.findings],
+                            "counts": {
+                                "critical": severity_counts.get(S.CRITICAL, 0),
+                                "high": severity_counts.get(S.HIGH, 0),
+                                "medium": severity_counts.get(S.MEDIUM, 0),
+                                "low": severity_counts.get(S.LOW, 0),
+                                "info": severity_counts.get(S.INFO, 0),
+                            },
+                            "duration_ms": int(result.stats.duration_seconds * 1000),
+                            "files_analysed": result.stats.files_scanned,
+                            "risk_score": result.risk_score,
+                            "grade": result.grade,
+                            "ai_provider": "cli",
+                        },
+                    }
+
                     response = httpx.post(
-                        f"{creds.api_url}/api/scans/upload",
+                        f"{creds.api_url}/api/scans",
                         headers={
                             "Authorization": f"Bearer {creds.access_token}",
                             "Content-Type": "application/json",
                         },
-                        json={
-                            "repository_url": url if url else f"local:{path}",
-                            "ref": ref,
-                            "result": result.model_dump(mode="json"),
-                        },
+                        json=payload,
                         timeout=60.0,
                     )
                     response.raise_for_status()
                     data = response.json()
                     scan_id = data.get("scan_id")
+                    findings_saved = data.get("findings_saved", 0)
                     console.print(
-                        f"[green]✓ Uploaded to dashboard[/green]\n"
+                        f"[green]✓ Uploaded to dashboard[/green] "
+                        f"({findings_saved} findings)\n"
                         f"View at: [cyan]{creds.api_url}/scans/{scan_id}[/cyan]"
                     )
+            except httpx.HTTPStatusError as exc:
+                body = ""
+                try:
+                    body = exc.response.json().get("message") or exc.response.text[:200]
+                except Exception:
+                    pass
+                err_console.print(f"[yellow]Upload failed: {exc.response.status_code} {body}[/yellow]")
             except httpx.HTTPError as exc:
                 err_console.print(f"[yellow]Upload failed: {exc}[/yellow]")
             except Exception as exc:
