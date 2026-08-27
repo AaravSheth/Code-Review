@@ -59,32 +59,34 @@ function MarkdownContent({ content, isUser }: { content: string; isUser?: boolea
       )
       if (parsed.length > 0) {
         const [head, ...body] = parsed
-        elements.push(
-          <div key={i} className="my-2 overflow-x-auto">
-            <table className="w-full text-sm border-collapse">
-              <thead>
-                <tr className="border-b border-[rgb(45,50,65)]">
-                  {head.map((cell, ci) => (
-                    <th key={ci} className="px-3 py-1.5 text-left font-semibold text-[rgb(45,212,191)]">
-                      {renderInline(cell)}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {body.map((row, ri) => (
-                  <tr key={ri} className="border-b border-[rgb(35,38,47)]">
-                    {row.map((cell, ci) => (
-                      <td key={ci} className="px-3 py-1.5 text-[rgb(220,225,237)]">
+        if (head && head.length > 0) {
+          elements.push(
+            <div key={i} className="my-2 overflow-x-auto">
+              <table className="w-full text-sm border-collapse">
+                <thead>
+                  <tr className="border-b border-[rgb(45,50,65)]">
+                    {head.map((cell, ci) => (
+                      <th key={ci} className="px-3 py-1.5 text-left font-semibold text-[rgb(45,212,191)]">
                         {renderInline(cell)}
-                      </td>
+                      </th>
                     ))}
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )
+                </thead>
+                <tbody>
+                  {body.map((row, ri) => (
+                    <tr key={ri} className="border-b border-[rgb(35,38,47)]">
+                      {row.map((cell, ci) => (
+                        <td key={ci} className="px-3 py-1.5 text-[rgb(220,225,237)]">
+                          {renderInline(cell)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        }
       }
       continue
     }
@@ -92,8 +94,8 @@ function MarkdownContent({ content, isUser }: { content: string; isUser?: boolea
     // Headings
     const headingMatch = line.match(/^(#{1,3})\s+(.+)/)
     if (headingMatch) {
-      const level = headingMatch[1].length
-      const text = headingMatch[2]
+      const level = (headingMatch[1] ?? '').length
+      const text = headingMatch[2] ?? ''
       const cls = level === 1
         ? 'text-base font-bold mt-4 mb-1 text-[rgb(232,237,247)]'
         : level === 2
@@ -107,11 +109,12 @@ function MarkdownContent({ content, isUser }: { content: string; isUser?: boolea
     // Bullet list item
     const bulletMatch = line.match(/^(\s*)([-•*])\s+(.+)/)
     if (bulletMatch) {
-      const indent = bulletMatch[1].length
+      const indent = (bulletMatch[1] ?? '').length
+      const bulletText = bulletMatch[3] ?? ''
       elements.push(
         <div key={i} className="flex gap-2" style={{ paddingLeft: `${indent * 4 + 4}px` }}>
           <span className="mt-0.5 shrink-0 text-[rgb(45,212,191)]">•</span>
-          <span>{renderInline(bulletMatch[3])}</span>
+          <span>{renderInline(bulletText)}</span>
         </div>
       )
       i++
@@ -121,10 +124,12 @@ function MarkdownContent({ content, isUser }: { content: string; isUser?: boolea
     // Numbered list item
     const numMatch = line.match(/^(\s*)(\d+)\.\s+(.+)/)
     if (numMatch) {
+      const num = numMatch[2] ?? ''
+      const numText = numMatch[3] ?? ''
       elements.push(
         <div key={i} className="flex gap-2 pl-1">
-          <span className="shrink-0 text-[rgb(154,166,189)] font-mono">{numMatch[2]}.</span>
-          <span>{renderInline(numMatch[3])}</span>
+          <span className="shrink-0 text-[rgb(154,166,189)] font-mono">{num}.</span>
+          <span>{renderInline(numText)}</span>
         </div>
       )
       i++
