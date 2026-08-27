@@ -289,7 +289,7 @@ Provide a helpful, accurate answer based ONLY on the knowledge base above. If th
 
 
 async def get_ai_response(question: str) -> dict[str, Any]:
-    """Get AI response using Gemini API.
+    """Get AI response using Gemini API with Groq fallback.
     
     Returns dict with 'answer' and 'safe' keys.
     """
@@ -304,10 +304,10 @@ async def get_ai_response(question: str) -> dict[str, Any]:
             "detected_injection": True,
         }
     
-    # Check if Gemini is configured
-    if not settings.gemini_api_key:
+    # Check if any LLM is configured
+    if not settings.gemini_api_key and not settings.groq_api_key:
         return {
-            "answer": "AI help bot requires Gemini API key. Set GEMINI_API_KEY in your .env file. For now, here are some common commands:\n\n" + 
+            "answer": "AI help bot requires Gemini or Groq API key. Set GEMINI_API_KEY or GROQ_API_KEY in your .env file. For now, here are some common commands:\n\n" + 
                      "• codesentry scan <path> - Scan code\n" +
                      "• codesentry login - Authenticate\n" +
                      "• codesentry --help - Show all commands\n\n" +
@@ -316,65 +316,113 @@ async def get_ai_response(question: str) -> dict[str, Any]:
             "fallback": True,
         }
     
-    try:
-        import google.generativeai as genai
-        
-        genai.configure(api_key=settings.gemini_api_key)
-        model = genai.GenerativeModel(settings.gemini_model or 'gemini-1.5-flash')
-        
-        safe_prompt = build_safe_prompt(sanitized_question)
-        
-        # Configure safety settings
-        safety_settings = {
-            "HARM_CATEGORY_HARASSMENT": "BLOCK_NONE",
-            "HARM_CATEGORY_HATE_SPEECH": "BLOCK_NONE",
-            "HARM_CATEGORY_SEXUALLY_EXPLICIT": "BLOCK_NONE",
-            "HARM_CATEGORY_DANGEROUS_CONTENT": "BLOCK_NONE",
-        }
-        
-        response = model.generate_content(
-            safe_prompt,
-            safety_settings=safety_settings,
-            generation_config={
-                "temperature": 0.3,  # Lower temperature for more factual responses
-                "max_output_tokens": 1024,
+    safe_prompt = build_safe_prompt(sanitized_question)
+    
+    # Try Gemini first
+    if settings.gemini_api_key:
+        try:
+            import google.generativeai as genai
+            
+            genai.configure(api_key=settings.gemini_api_key)
+            model = genai.GenerativeModel(settings.gemini_model or 'gemini-1.5-flash')
+            
+            # Configure safety settings
+            safety_settings = {
+                "HARM_CATEGORY_HARASSMENT": "BLOCK_NONE",
+                "HARM_CATEGORY_HATE_SPEECH": "BLOCK_NONE",
+                "HARM_CATEGORY_SEXUALLY_EXPLICIT": "BLOCK_NONE",
+                "HARM_CATEGORY_DANGEROUS_CONTENT": "BLOCK_NONE",
             }
-        )
-        
-        answer = response.text.strip()
-        
-        # Final safety check on output
-        if detect_prompt_injection(answer):
-            logger.error("AI response contained injection patterns")
+            
+            response = model.generate_content(
+                safe_prompt,
+                safety_settings=safety_settings,
+                generation_config={
+                    "temperature": 0.3,
+                    "max_output_tokens": 1024,
+                }
+            )
+            
+            answer = response.text.strip()
+            
+            # Final safety check on output
+            if detect_prompt_injection(answer):
+                logger.error("AI response contained injection patterns")
+                return {
+                    "answer": "I apologize, but I couldn't generate a safe response. Please try rephrasing your question.",
+                    "safe": False,
+                }
+            
             return {
-                "answer": "I apologize, but I couldn't generate a safe response. Please try rephrasing your question.",
-                "safe": False,
+                "answer": answer,
+                "safe": True,
+                "provider": "gemini",
             }
-        
-        return {
-            "answer": answer,
-            "safe": True,
-        }
-        
-    except ImportError:
-        logger.warning("google-generativeai not installed")
-        return {
-            "answer": "AI help requires 'google-generativeai' package. Install with: pip install google-generativeai\n\nFor now, see CLI_GUIDE.md for documentation.",
-            "safe": True,
-            "missing_dependency": True,
-        }
-    except Exception as e:
-        logger.error(f"AI help error: {e}")
-        return {
-            "answer": f"I encountered an error generating a response. Please check:\n\n" +
-                     "• GEMINI_API_KEY is set correctly\n" +
-                     "• API key is valid (test at https://makersuite.google.com)\n" +
-                     "• Network connectivity\n\n" +
-                     f"Error: {str(e)}\n\n" +
-                     "For immediate help, see CLI_GUIDE.md or PRE_PUSH_SECURITY.md",
-            "safe": True,
-            "error": str(e),
-        }
+            
+        except ImportError:
+            logger.warning("google-generativeai not installed, trying Groq")
+        except Exception as e:
+            logger.warning(f"Gemini error: {e}, falling back to Groq")
+    
+    # Fallback to Groq
+    if settings.groq_api_key:
+        try:
+            from groq import Groq
+            
+            client = Groq(api_key=settings.groq_api_key)
+            
+            response = client.chat.completions.create(
+                model=settings.groq_model or "llama-3.1-70b-versatile",
+                messages=[
+                    {"role": "system", "content": safe_prompt.split("User question:")[0]},
+                    {"role": "user", "content": sanitized_question}
+                ],
+                temperature=0.3,
+                max_tokens=1024,
+            )
+            
+            answer = response.choices[0].message.content.strip()
+            
+            # Final safety check on output
+            if detect_prompt_injection(answer):
+                logger.error("AI response contained injection patterns")
+                return {
+                    "answer": "I apologize, but I couldn't generate a safe response. Please try rephrasing your question.",
+                    "safe": False,
+                }
+            
+            return {
+                "answer": answer,
+                "safe": True,
+                "provider": "groq",
+            }
+            
+        except ImportError:
+            logger.error("groq package not installed")
+            return {
+                "answer": "AI help requires 'groq' package. Install with: pip install groq\n\nFor now, see CLI_GUIDE.md for documentation.",
+                "safe": True,
+                "missing_dependency": True,
+            }
+        except Exception as e:
+            logger.error(f"Groq error: {e}")
+            return {
+                "answer": f"I encountered an error with both Gemini and Groq. Please check:\n\n" +
+                         "• API keys are set correctly\n" +
+                         "• API keys are valid\n" +
+                         "• Network connectivity\n\n" +
+                         f"Error: {str(e)}\n\n" +
+                         "For immediate help, see CLI_GUIDE.md or PRE_PUSH_SECURITY.md",
+                "safe": True,
+                "error": str(e),
+            }
+    
+    # No providers available
+    return {
+        "answer": "No AI providers are configured. Set GEMINI_API_KEY or GROQ_API_KEY.\n\nFor immediate help, see CLI_GUIDE.md for documentation.",
+        "safe": True,
+        "no_provider": True,
+    }
 
 
 # Predefined quick questions for UI

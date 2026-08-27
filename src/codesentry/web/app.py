@@ -744,7 +744,8 @@ async def help_bot_ask(
     Protected against prompt injection and jailbreaking attempts.
     """
     try:
-        response = await get_ai_response(payload.question)
+        # get_ai_response is NOT async, so don't await it
+        response = await asyncio.to_thread(get_ai_response, payload.question)
         return {
             "success": True,
             "response": response["answer"],
@@ -755,7 +756,7 @@ async def help_bot_ask(
             }
         }
     except Exception as e:
-        logger.error(f"Help bot error: {e}")
+        logger.error(f"Help bot error: {e}", exc_info=True)
         return {
             "success": False,
             "response": "I apologize, but I encountered an error. Please try again or refer to the CLI_GUIDE.md documentation.",
