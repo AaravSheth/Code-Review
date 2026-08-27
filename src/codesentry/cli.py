@@ -572,6 +572,24 @@ def scan(
 
         llm_config = LlmConfig(provider="none")
 
+    # --- prompt for scan name BEFORE scanning (so it's not buried in output) ---
+    if upload and not scan_name:
+        from codesentry.remote import load_credentials as _lc
+        if _lc():  # only bother if we're actually going to upload
+            default_name = (
+                path.resolve().name if path else None
+            ) or (url or "local-scan")
+            if sys.stdin.isatty():
+                console.print(f"\n[bold]Scan name[/bold] [dim](press Enter to use '{default_name}')[/dim]")
+                try:
+                    raw = typer.prompt("Name", default=default_name)
+                    scan_name = raw.strip() or default_name
+                except (KeyboardInterrupt, EOFError):
+                    err_console.print("\n[yellow]Upload cancelled.[/yellow]")
+                    raise typer.Exit(0) from None
+            else:
+                scan_name = default_name
+
     # --- acquire ---
     try:
         if url:
@@ -655,27 +673,6 @@ def scan(
                 "[yellow]Not authenticated. Run 'codesentry login' first to upload scans.[/yellow]"
             )
         else:
-            # Prompt for a scan name if not provided via --name
-            resolved_name = scan_name
-            if not resolved_name:
-                # path.name returns '' for '.' — use the resolved absolute path name instead
-                default_name = (
-                    path.resolve().name if path else None
-                ) or (url or "local-scan")
-                if sys.stdin.isatty():
-                    console.print("\n[bold]Scan name[/bold]")
-                    console.print(
-                        "[dim]Give this scan a descriptive name so it's easy to find on the dashboard.[/dim]"
-                    )
-                    try:
-                        raw = typer.prompt("Name", default=default_name)
-                        resolved_name = raw.strip() or default_name
-                    except (KeyboardInterrupt, EOFError):
-                        err_console.print("\n[yellow]Upload cancelled.[/yellow]")
-                        raise typer.Exit(0) from None
-                else:
-                    # Non-interactive (CI): fall back to resolved path name or URL slug
-                    resolved_name = default_name
             try:
                 with console.status("Uploading scan to dashboard…"):
                     import hashlib
@@ -715,7 +712,7 @@ def scan(
 
                     payload = {
                         "repository_url": url if url else str(path),
-                        "scan_name": resolved_name,
+                        "scan_name": scan_name,
                         "ref": ref or "HEAD",
                         "result": {
                             "findings": [_finding_to_row(f) for f in result.findings],
