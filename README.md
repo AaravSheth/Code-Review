@@ -9,8 +9,8 @@ directory.
 
 ## Authors
 
-- **Ravi H. Bhatt** ([@Ravi-H-Bhatt](https://github.com/Ravi-H-Bhatt)): original author
-- **Aarav Sheth** ([@AaravSheth](https://github.com/AaravSheth)): co-developer and maintainer of this repository
+- **Ravi H. Bhatt** ([@Ravi-H-Bhatt](https://github.com/Ravi-H-Bhatt)): co-author
+- **Aarav Sheth** ([@AaravSheth](https://github.com/AaravSheth)): co-author
 
 ---
 
