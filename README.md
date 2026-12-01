@@ -7,6 +7,11 @@ a web dashboard, a CLI, CI annotations, or as a tool an AI agent can call.
 You never paste code anywhere. You give it a repository URL, or run it against a
 directory.
 
+## Authors
+
+- **Ravi H. Bhatt** ([@Ravi-H-Bhatt](https://github.com/Ravi-H-Bhatt)): original author
+- **Aarav Sheth** ([@AaravSheth](https://github.com/AaravSheth)): co-developer and maintainer of this repository
+
 ---
 
 ## Why another scanner
